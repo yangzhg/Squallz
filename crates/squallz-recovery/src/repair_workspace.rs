@@ -1361,7 +1361,10 @@ mod tests {
     }
 
     fn wait_for_forced_termination<T>(_held_state: &T, ready: &Path) -> io::Result<()> {
-        write_synced_test_file(ready, b"ready")?;
+        // The parent takes the marker's presence as permission to kill this worker.
+        let pending = ready.with_extension("pending");
+        write_synced_test_file(&pending, b"ready")?;
+        fs::rename(pending, ready)?;
         loop {
             std::thread::park();
         }
