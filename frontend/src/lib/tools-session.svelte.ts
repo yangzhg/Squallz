@@ -1,5 +1,6 @@
 import { resultOf, type ChecksumItem } from "./job-result";
 import type { ArchiveInfo, JobSpec } from "./ipc";
+import type { FilePicker } from "./native-dialog";
 import type { Task } from "./jobs.svelte";
 import { copyTextToClipboard } from "./clipboard";
 import { basename, dirname, formatBytes, parseDelimitedRules } from "./format";
@@ -40,11 +41,7 @@ export interface ToolsSessionPort {
     copyScope: string;
     visibleTaskId: number | null;
   }>;
-  choose: (
-    purpose: string,
-    options: { title: string; directory?: boolean; multiple: false },
-    isCurrent: () => boolean,
-  ) => Promise<string | string[] | null>;
+  choose: FilePicker<"open">;
   submitJob: (spec: JobSpec) => Promise<number>;
   submissionBlocked: () => boolean;
   isSubmitBlocked: (error: unknown) => boolean;
@@ -191,28 +188,24 @@ export class ToolsSession {
         title: tr("gui.checksum.choose_file_to_checksum"),
         unchanged: tr("gui.checksum.target_unchanged"),
         selected: tr("gui.checksum.target_selected"),
-        failure: tr("gui.checksum.choose_file_requires_desktop_dialog"),
       },
       folder: {
         purpose: "checksum.folder",
         title: tr("gui.checksum.choose_folder_to_checksum"),
         unchanged: tr("gui.checksum.target_unchanged"),
         selected: tr("gui.checksum.folder_selected"),
-        failure: tr("gui.checksum.choose_folder_requires_desktop_dialog"),
       },
       manifest: {
         purpose: "checksum.manifest",
         title: tr("gui.checksum.choose_manifest"),
         unchanged: tr("gui.checksum.manifest_unchanged"),
         selected: tr("gui.checksum.manifest_selected"),
-        failure: tr("gui.checksum.choose_manifest_requires_desktop_dialog"),
       },
       duplicates: {
         purpose: "duplicates.folder",
         title: tr("gui.duplicates.choose_folder_to_scan"),
         unchanged: tr("gui.duplicates.folder_unchanged"),
         selected: tr("gui.duplicates.folder_selected"),
-        failure: tr("gui.duplicates.choose_folder_requires_desktop_dialog"),
       },
     };
     const choice = choices[kind];
@@ -230,7 +223,7 @@ export class ToolsSession {
         ? { duplicatePath: selected } : { checksumPath: selected });
       this.port.notice(choice.selected);
     } catch {
-      if (current()) this.port.notice(choice.failure);
+      if (current()) this.port.notice(tr("gui.dialog.unavailable"));
     }
   }
 

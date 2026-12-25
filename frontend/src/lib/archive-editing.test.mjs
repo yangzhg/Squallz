@@ -23,7 +23,7 @@ async function loadEditing(overrides = {}) {
   const names = new Set([
     "selectedDeletePaths", "submitDeleteSelectedJob", "submitCurrentArchiveJob",
     "openArchiveEditor", "applyArchiveEditEffect", "restoreArchiveEditFocus",
-    "submitAddToArchiveJob", "jobSubmitBlockedMessage",
+    "submitAddToArchiveJob", "choosePaths", "jobSubmitBlockedMessage",
     "setScreen", "setMode", "openRecoverySet", "dismissArchivePicker", "isCurrentArchiveAddPreparation", "dismissArchiveAddPreparation",
   ]);
   const functions = selectFunctions(source, names);
@@ -50,7 +50,7 @@ async function loadEditing(overrides = {}) {
     trackAppearanceSave: (_section, _promise, _failure, saved) => saved(),
     archivePickerRequest: null,
     getDialogModule: async () => ({ open: async () => ["/inputs/资料.txt"] }),
-    openNativeDialog: async (_kind, open, options) => open(options),
+    filePanel: async (_kind, open, options) => open(options),
     archiveTitle: () => "archive-editing.zip",
     archiveDirs: ["docs"],
     archiveEditReturnFocus: null,
@@ -526,7 +526,7 @@ test("add cancellation, picker failure, and submission errors release the action
     assert.equal(editing.context.archiveAddPending, false);
     assert.equal(operations.length, 0);
     if (failure === "cancel") assert.match(editing.notices.at(-1), /cancelled/);
-    if (failure === "picker") assert.match(editing.notices.at(-1), /file (dialog|chooser)/);
+    if (failure === "picker") assert.equal(editing.notices.at(-1), englishTranslate("gui.dialog.unavailable"));
     if (failure === "submit") assert.match(editing.toasts.at(-1).body, /desktop service/);
     if (failure === "error-dto") assert.equal(editing.toasts.at(-1).body, "error.io");
     if (failure === "blocked") assert.equal(editing.toasts.length, 0);

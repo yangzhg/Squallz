@@ -1,5 +1,5 @@
 import type { ArchiveInfo, JobSpec } from "./ipc";
-import type { DialogModule, FilePicker } from "./native-dialog";
+import type { OutputDialogs } from "./native-dialog";
 
 export type ConvertWorkspaceVariant = "modern" | "classic";
 
@@ -19,7 +19,6 @@ export type ConvertRouteStatus = Readonly<{
   targetLabel: string;
   profileLabel: string;
   methodLabel: string;
-  destination: string;
 }>;
 
 export interface ConvertRouteHandle {
@@ -33,7 +32,7 @@ export interface ConvertRouteHandle {
   dispose: () => void;
 }
 
-export interface ConvertRouteBridge {
+export interface ConvertRouteBridge extends OutputDialogs {
   onReady?: () => void;
   getArchive: () => ArchiveInfo | null;
   openArchive: () => void;
@@ -41,8 +40,6 @@ export interface ConvertRouteBridge {
   tError: (error: unknown) => string;
   showNotice: (message: string) => void;
   ensurePreflightListener: () => Promise<void>;
-  getDialogModule: () => Promise<DialogModule>;
-  saveNativeDialog: FilePicker<"save">;
   submitJob: (spec: JobSpec) => Promise<number>;
   focusBlockingTaskIfAny: () => boolean;
   isJobSubmitBlocked: (error: unknown) => boolean;

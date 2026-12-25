@@ -1,4 +1,5 @@
 import { interpolate } from "./i18n.svelte";
+import type { OutputDialogs } from "./native-dialog";
 import { isErrorDto, type CreateDestinationInspectionDto, type ErrorDto } from "./ipc";
 
 export class DestinationInspectionError extends Error {
@@ -29,7 +30,7 @@ type AuthorizationOptions = Readonly<{
   path: string;
   inspect: () => Promise<CreateDestinationInspectionDto>;
   isCurrent: () => boolean;
-  confirm: () => Promise<typeof import("@tauri-apps/plugin-dialog")["confirm"]>;
+  confirm: OutputDialogs["getConfirm"];
   tr: (key: string) => string;
   message:
     | "gui.create.replace_existing"

@@ -354,6 +354,54 @@ const HEX: [char; 16] = [
 ];
 
 #[cfg(target_os = "macos")]
+#[tauri::command]
+pub(crate) fn file_panel_ready(window: tauri::WebviewWindow, prepare: bool) -> bool {
+    use objc2::{rc::Retained, MainThreadMarker};
+    use objc2_app_kit::{NSApplication, NSWindowOcclusionState};
+
+    if window.label() != "main" {
+        return false;
+    }
+    let Some(mtm) = MainThreadMarker::new() else {
+        return false;
+    };
+    let Ok(raw) = window.ns_window() else {
+        return false;
+    };
+    let app = NSApplication::sharedApplication(mtm);
+    // The key window might be a task window. Only inspect the actual sheet parent.
+    let Some(host) = app
+        .windows()
+        .iter()
+        .find(|w| std::ptr::eq(Retained::as_ptr(w).cast(), raw))
+    else {
+        return false;
+    };
+    let on_space = host.isOnActiveSpace();
+    let visible = host.isVisible() && !host.isMiniaturized() && !app.isHidden();
+    let exposed = host
+        .occlusionState()
+        .contains(NSWindowOcclusionState::Visible);
+    let sheet = host.attachedSheet().is_some();
+    let key = host.isKeyWindow();
+    let active = app.isActive();
+    let ready = on_space && visible && exposed && !sheet;
+    // Ordering a window does not immediately make it visible. Recheck on a later
+    // event-loop turn. Only the initial user action may raise the window.
+    if prepare && !ready && on_space && !sheet {
+        host.makeKeyAndOrderFront(None);
+    }
+    validation_trace::trace(
+        "window.panel",
+        json!({
+            "on_space": on_space, "visible": visible, "exposed": exposed, "sheet": sheet,
+            "key": key, "active": active, "ready": ready, "prepare": prepare,
+        }),
+    );
+    ready
+}
+
+#[cfg(target_os = "macos")]
 fn activate_app() -> serde_json::Value {
     use objc2::MainThreadMarker;
     use objc2_app_kit::NSApplication;
@@ -365,7 +413,9 @@ fn activate_app() -> serde_json::Value {
     let hidden_before = ns_app.isHidden();
     let active_before = ns_app.isActive();
     ns_app.unhide(None);
-    ns_app.activate();
+    if !ns_app.isActive() && objc2::available!(macos = 14.0) {
+        ns_app.activate();
+    }
 
     json!({
         "main_thread": true,

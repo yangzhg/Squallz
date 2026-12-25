@@ -9,6 +9,7 @@
   import { tFallback as tr } from "../lib/i18n.svelte";
   import type { CreateDestinationBase } from "../lib/ipc";
   import ArchivePresetPicker from "./ArchivePresetPicker.svelte";
+  import { outputChoices, levelInput } from "./ArchiveOutputControls.svelte";
   import CreateContentPolicyOptions from "./CreateContentPolicyOptions.svelte";
   import CreateOutputOptions from "./CreateOutputOptions.svelte";
   import CreatePlanReview from "./CreatePlanReview.svelte";
@@ -41,60 +42,26 @@
   });
 </script>
 
-{#snippet choices(items: typeof groups.formats, label: string, modernClass: string)}
-  <div class={classic ? "classic-segments" : modernClass} role="group" aria-label={label}>
-    {#each items as item (item.id)}
-      <button
-        type="button"
-        class:active={classic && item.selected}
-        class:selected={!classic && item.selected}
-        aria-pressed={item.selected}
-        disabled={item.disabled}
-        title={item.title}
-        aria-label={item.ariaLabel}
-        onclick={item.onSelect}
-      >{item.label}</button>
-    {/each}
-  </div>
-{/snippet}
-
 {#snippet payloadOptions()}
   {#if groups.payloads.length}
     {@const label = tr("gui.presets.sqz_inner_format")}
     <div class={classic ? "classic-label" : "field-label"}>{label}</div>
-    {@render choices(groups.payloads, label, "format-segments")}
+    {@render outputChoices(groups.payloads, label, classic)}
   {/if}
 {/snippet}
 
 {#snippet customLevel()}
   {#if state.profile === "custom"}
-    {@const error = session.options.levelIssue ? view.issue(session.options.levelIssue) : ""}
-    {@const errorId = `custom-create-level-error-${variant}`}
-    {@const control = {
-      min: 1, max: 9, disabled: Boolean(locked), title: locked,
-      oninput: (event: Event) => session.updateLevelFromInput(event),
-      onchange: (event: Event) => session.updateLevelFromInput(event, true),
-    }}
     {#if classic}<div class="classic-label">{tr("gui.create.custom_level")}</div>{/if}
-    <div>
-      <div class={classic ? "classic-input classic-custom-level" : "custom-level-row"}>
-        <input class="custom-level-range" type="range" value={state.customLevel} {...control} aria-label={tr("gui.create.custom_compression_level")} />
-        <input
-          class="custom-level-number create-option-input"
-          class:invalid={Boolean(error)}
-          type="number"
-          value={state.invalidLevelInput ?? state.customLevel}
-          inputmode="numeric"
-          {...control}
-          aria-label={tr("gui.create.custom_compression_level_number")}
-          aria-invalid={Boolean(error)}
-          aria-describedby={error ? errorId : undefined}
-        />
-      </div>
-      {#if error}
-        <small id={errorId} class="custom-level-error" role="status" data-custom-level-error>{error}</small>
-      {/if}
-    </div>
+    {@render levelInput(state.customLevel, {
+      value: state.invalidLevelInput ?? state.customLevel,
+      error: session.options.levelIssue ? view.issue(session.options.levelIssue) : "",
+      disabled: Boolean(locked), title: locked,
+      rangeAriaLabel: tr("gui.create.custom_compression_level"),
+      numberAriaLabel: tr("gui.create.custom_compression_level_number"),
+      onInput: (event) => session.updateLevelFromInput(event),
+      onChange: (event) => session.updateLevelFromInput(event, true),
+    }, classic, `custom-create-level-error-${variant}`)}
   {/if}
 {/snippet}
 
@@ -157,14 +124,14 @@
         <div class="create-core-settings">
           <section class="create-choice-group" aria-labelledby="create-format-heading">
             <h2 id="create-format-heading">{tr("gui.create.archive_format")}</h2>
-            {@render choices(groups.formats, tr("gui.create.archive_format"), "format-segments")}
+            {@render outputChoices(groups.formats, tr("gui.create.archive_format"), classic)}
             <p class="format-note">{view.formatNoteFor()}</p>
             {@render payloadOptions()}
             <small class="create-format-limit" title={tr("gui.create.rar_not_launch_claim")}>{tr("gui.create.rar_read_only")}</small>
           </section>
           <section class="create-choice-group" aria-labelledby="create-level-heading">
             <h2 id="create-level-heading">{tr("gui.create.compression_presets")}</h2>
-            {@render choices(groups.profiles, tr("gui.create.compression_presets"), "preset-row")}
+            {@render outputChoices(groups.profiles, tr("gui.create.compression_presets"), classic, true)}
             <div class="level-control">
               <div>
                 <strong>{tr("gui.create.compression_level", { level: session.options.compressionLevel })}</strong>
@@ -246,7 +213,7 @@
         <div id="classic-create-general" class="classic-label classic-create-section-target">
           {tr("gui.create.archive_format")}
         </div>
-        {@render choices(groups.formats, tr("gui.create.classic_archive_format"), "format-segments")}
+        {@render outputChoices(groups.formats, tr("gui.create.classic_archive_format"), classic)}
         <div class="classic-label">{tr("gui.create.format_boundary")}</div>
         <div class="classic-copy-wrap">
           {view.formatNoteFor()}
@@ -257,7 +224,7 @@
         <div id="classic-create-compression" class="classic-label classic-create-section-target">
           {tr("gui.create.compression_profile")}
         </div>
-        {@render choices(groups.profiles, tr("gui.create.compression_profile"), "preset-row")}
+        {@render outputChoices(groups.profiles, tr("gui.create.compression_profile"), classic, true)}
         <div class="classic-label">{tr("gui.create.compression_method")}</div>
         <div class="classic-copy-wrap">{view.methodLabel()}</div>
         {@render customLevel()}

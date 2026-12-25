@@ -47,6 +47,8 @@ async function harness({ navigation = false, preparation = false, preview = fals
     focusBlockingTaskIfAny: () => false,
     archiveStemName: (value) => value.replace(/\.(?:tar\.zst|tzst|zip|7z|sqz|wim|swm|app|exe|run)$/i, ""),
     getDialogModule: async () => ({ save() {}, confirm: async () => { calls.push(["confirm"]); return true; } }),
+    filePanel: (purpose, ...args) => purpose === "create.save-archive"
+      ? context.saveNativeDialog(purpose, ...args) : context.openNativeDialog(purpose, ...args),
     openNativeDialog: async () => null,
     saveNativeDialog: async (_purpose, _save, options) => { calls.push(["save", options]); return options.defaultPath; },
     ipc: {
@@ -82,9 +84,8 @@ async function harness({ navigation = false, preparation = false, preview = fals
   const create = new CreateSession({
     read: () => ({ screen: context.screen, mode: context.mode, defaultDirectory: null }),
     presets: () => presets, notice: context.showNotice, platform: context.platformKind,
-    getDialogModule: (...args) => context.getDialogModule(...args),
-    openNativeDialog: (...args) => context.openNativeDialog(...args),
-    saveNativeDialog: (...args) => context.saveNativeDialog(...args),
+    ...evaluateFunctions(source, ["getConfirm", "savePath"], context),
+    choose: evaluateFunctions(source, ["choosePaths"], context).choosePaths,
     nextRequestId: () => "create-preflight-" + ++requestId, archiveStemName: context.archiveStemName,
     submit: (...args) => context.submitJob(...args), blocked: () => context.focusBlockingTaskIfAny(),
     tError: (error) => error.key, submissionBlockedMessage: () => null,
@@ -307,8 +308,8 @@ test("creation review respects format variants, current platform capability and 
   ipc.tempDir = async () => "/temporary";
   const session = convertSessionFor({}, {
     getArchive: () => archive, tr: run.context.tr, tError: () => "Read/write error", showNotice: run.context.showNotice,
-    ensurePreflightListener: async () => {}, getDialogModule: run.context.getDialogModule,
-    saveNativeDialog: async () => "/output/photos.7z",
+    ensurePreflightListener: async () => {}, getConfirm: async () => (await run.context.getDialogModule()).confirm,
+    savePath: async () => "/output/photos.7z",
     submitJob: async (spec) => { run.calls.push(["convert-submit", spec]); return 42; },
     focusBlockingTaskIfAny: () => false, isJobSubmitBlocked: () => false, jobSubmitBlockedMessage: () => "Busy",
     recordQueuedOperation() {}, archiveStemName: run.context.archiveStemName, platform: run.context.platformKind,
@@ -539,21 +540,22 @@ test("creation preserves literal file names in previews, preflight, queue histor
   run.create.restoreTask(taskSpec({ inputs: [input], dest, split_size: null }));
   assert.deepEqual(run.create.view.outputPreview(), { name, location: "Confirm location when starting · /output", path: dest });
 
+  const detail = (id) => run.create.view.preflightStatus("modern").steps.find((step) => step.id === id).detail;
   let checkedPath;
   run.context.ipc.inspectCreateDestination = async (path, _split, requestId) => {
     run.create.preflight.applyEvent({ request_id: requestId, phase: "destination", current: path });
-    checkedPath = run.create.view.destinationPreflightDetail();
+    checkedPath = detail("destination");
     return { conflict: false, guard: null };
   };
   const preparing = run.create.start([input], "dialog");
   await waitFor(reached, "source scan");
   assert.equal(checkedPath, `Current · ${dest}`);
-  assert.equal(run.create.view.destinationPreflightDetail(), `Destination · ${dest}`);
+  assert.equal(detail("destination"), `Destination · ${dest}`);
   run.create.preflight.applyEvent({ request_id: run.create.preflight.state.requestId, phase: "source", current: input });
-  assert.equal(run.create.view.preflightCurrentDetail(), `Current · ${input}`);
+  assert.equal(detail("source"), `Current · ${input}`);
   blocked.resolve(blocked.value);
   await preparing;
-  assert.equal(run.create.view.destinationPreflightDetail(), "", "the review now shows the full output path");
+  assert.equal(detail("destination"), "", "the review now shows the full output path");
   await run.create.confirm();
   assert.equal(run.create.view.outputPreview().path, undefined, "the queued job is separate from the next draft");
   assert.equal(operationHistory()[0].detail, `${name} · Custom · 512 B input`);
@@ -564,6 +566,18 @@ test("creation preserves literal file names in previews, preflight, queue histor
   assert.equal(run.calls.findLast(([kind]) => kind === "notice")[1], `${name} removed from the source list`);
 });
 
+test("a failed create save dialog preserves the draft for another attempt", async () => {
+  const { run } = await creationPreparation();
+  const save = run.context.saveNativeDialog;
+  run.context.saveNativeDialog = async () => { throw new Error("save dialog unavailable"); };
+  await run.create.review();
+  assert.equal(run.create.preflight.state.issue, englishTranslate("gui.dialog.unavailable"));
+  assert.equal(run.calls.some(([name]) => name === "inspect" || name === "plan"), false);
+  run.context.saveNativeDialog = save;
+  await run.create.review();
+  assert.equal(run.create.preflight.state.phase, "reviewing");
+});
+
 test("creation rejects inconsistent destination guards before confirmation or planning", async () => {
   for (const inspection of [{ conflict: false, guard: "unexpected" }, { conflict: true, guard: null }]) {
     const { run } = await creationPreparation();
@@ -571,6 +585,7 @@ test("creation rejects inconsistent destination guards before confirmation or pl
     await run.create.start(taskSpec().inputs, "dialog");
     assert.equal(run.create.preflight.state.phase, "blocked");
     assert.equal(run.create.preflight.state.issueStage, "destination");
+    assert.equal(run.create.preflight.state.issue, englishTranslate("gui.create.destination_recheck_failed"));
     assert.equal(run.calls.some(([name]) => name === "confirm" || name === "plan"), false);
     assert.equal(run.create.preflight.state.pending, null);
   }
@@ -608,6 +623,8 @@ test("shared output authorization preserves SFX inspection and automatic unique 
     return { conflict: true, guard: "app-directory" };
   };
   await run.create.start(taskSpec().inputs, "dialog");
+  assert.equal(run.create.view.review("modern").items.find((item) => item.id === "layout").value,
+    run.create.view.sfxOutputLabel());
   await run.create.preflight.confirm();
   assert.deepEqual(inspections, [
     { path: "/output/Installer.app", split: false, target: "macos" },
@@ -923,6 +940,7 @@ test("each preflight and review uses one snapshot for its heading, checks and ac
   const review = create.view.review("modern");
   assert.equal(reads, 2);
   assert.equal(review.outputName, snapshot.plan.primary_output);
+  assert.ok(review.items.some((item) => item.id === "overlap" && item.value.includes("1 repeated")));
   assert.ok(review.items.some((item) => item.id === "workspace"));
 });
 

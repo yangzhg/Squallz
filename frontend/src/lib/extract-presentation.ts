@@ -1,6 +1,5 @@
 import type { ExtractWorkspaceSession } from "./extract-workspace.svelte";
 import type { ExtractDestinationMode } from "./extract-options-draft.svelte";
-import { dirname } from "./format";
 import { tFallback as tr } from "./i18n.svelte";
 import { extractOverwriteLabel } from "./archive-option-labels";
 
@@ -26,7 +25,7 @@ export class ExtractPresentation {
       case "empty": return { label: tr("gui.empty.no_entries"), description: this.session.planBlockedReason };
       case "loading": return { label: tr("gui.extract.plan_checking"), description: tr("gui.extract.plan_checking_body") };
       case "idle": return { label: tr("gui.extract.plan_waiting"),
-        description: this.session.needsDestination ? tr("gui.extract.choose_before_plan") : this.session.archiveRequiredReason };
+        description: this.session.startPrerequisite || (this.session.needsDestination ? tr("gui.extract.choose_before_plan") : "") };
     }
   }
 
@@ -51,7 +50,7 @@ export class ExtractPresentation {
 
   extractDestinationDetail(mode: ExtractDestinationMode): string {
     if (!this.session.archive) return this.session.destination;
-    if (mode === "same") return dirname(this.session.archive.path);
+    if (mode === "same") return this.session.archiveParent;
     if (mode === "choose") return this.session.state.customDest || tr("gui.extract.pick_another_folder");
     if (mode === "smart") {
       return tr("gui.extract.smart_destination_value", { base: this.session.smartBase });

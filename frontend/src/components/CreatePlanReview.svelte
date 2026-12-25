@@ -1,11 +1,6 @@
 <script lang="ts">
   import Icon from "./Icon.svelte";
-
-  type CreatePlanReviewItem = Readonly<{
-    id: string;
-    label: string;
-    value: string;
-  }>;
+  import type { outputReview } from "../lib/archive-output-presentation";
 
   let {
     variant,
@@ -17,23 +12,10 @@
     items,
     confirmLabel,
     cancelLabel,
-    busy = false,
+    busy,
     onConfirm,
     onCancel,
-  }: {
-    variant: "modern" | "classic";
-    ariaLabel: string;
-    eyebrow: string;
-    heading: string;
-    description: string;
-    outputName: string;
-    items: CreatePlanReviewItem[];
-    confirmLabel: string;
-    cancelLabel: string;
-    busy?: boolean;
-    onConfirm: () => void;
-    onCancel: () => void;
-  } = $props();
+  }: ReturnType<typeof outputReview> & { variant: "modern" | "classic" } = $props();
 </script>
 
 <section

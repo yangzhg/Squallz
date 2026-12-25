@@ -21,7 +21,7 @@ import type { RecoveryOutputKind, RecoverySessionPorts } from "./recovery-sessio
 type OutputPreparation = {
   id: symbol;
   context: string;
-  phase: "opening" | "choosing" | "checking" | "submitting";
+  phase: "choosing" | "checking" | "submitting";
 };
 
 export class RecoverySession {
@@ -365,9 +365,7 @@ export class RecoverySession {
       ? tr("gui.recovery.opening_archive_picker")
       : tr("gui.recovery.opening_par2_picker"));
     try {
-      const { open } = await this.ports.dialogs();
-      if (!isCurrent()) return;
-      const selected = await this.ports.openDialog(`recovery.choose-${kind}`, open, {
+      const selected = await this.ports.choose(`recovery.choose-${kind}`, {
         title: archive ? tr("gui.recovery.choose_archive") : tr("gui.recovery.choose_par2"),
         multiple: false,
         directory: false,
@@ -390,9 +388,7 @@ export class RecoverySession {
       this.ports.notice((archive ? tr("gui.recovery.archive_selected")
         : tr("gui.recovery.par2_selected")).replace("{name}", pathBaseName(path)));
     } catch {
-      if (isCurrent()) this.ports.notice(archive
-        ? tr("gui.recovery.archive_picker_unavailable")
-        : tr("gui.recovery.par2_picker_unavailable"));
+      if (isCurrent()) this.ports.notice(tr("gui.dialog.unavailable"));
     } finally {
       if (isCurrent()) this.pickerStatus = "idle";
     }
@@ -457,8 +453,6 @@ export class RecoverySession {
 
   private outputStatus(): string {
     switch (this.outputPreparation?.phase) {
-      case "opening":
-        return tr("gui.recovery.preparing_output");
       case "choosing":
         return tr("gui.recovery.choosing_output");
       case "checking":
@@ -544,7 +538,7 @@ export class RecoverySession {
     const level = this.ports.read().level;
     const profile = this.ports.read().profile;
     const request: OutputPreparation = {
-      id: Symbol(), context: this.outputContext(), phase: "opening",
+      id: Symbol(), context: this.outputContext(), phase: "choosing",
     };
     this.outputPreparation = request;
     const isCurrent = () => this.isCurrentOutputPreparation(request);
@@ -563,12 +557,9 @@ export class RecoverySession {
       }
     };
     try {
-      const dialogs = await this.ports.dialogs();
-      if (!isCurrent()) return;
-      setPhase("choosing");
       let dest: string | null = null;
       if (outputDirectory) {
-        const selected = await this.ports.openDialog("recovery.repair-par2-set-parent", dialogs.open, {
+        const selected = await this.ports.choose("recovery.repair-par2-set-parent", {
           title: tr("gui.recovery.choose_repaired_set_parent"),
           defaultPath: pathDir(source),
           multiple: false,
@@ -581,7 +572,7 @@ export class RecoverySession {
           if (!isCurrent()) return;
         }
       } else {
-        dest = await this.ports.saveDialog(plan.operation, dialogs.save, {
+        dest = await this.ports.savePath(plan.operation, {
           title: plan.title, defaultPath: plan.defaultPath, filters: plan.filters,
         }, isCurrent);
         if (!isCurrent()) return;
@@ -599,7 +590,7 @@ export class RecoverySession {
       if (kind === "export_sqz") {
         authorization = await authorizeArchiveOutput({
           path: dest, inspect: () => inspect(dest, false), isCurrent,
-          confirm: async () => dialogs.confirm, tr, message: "gui.output.replace_existing",
+          confirm: this.ports.getConfirm, tr, message: "gui.output.replace_existing",
         });
         if (!isCurrent()) return;
         if (!authorization) {
@@ -643,6 +634,8 @@ export class RecoverySession {
         this.ports.notice(error.detail
           ? tError(error.detail)
           : tr("gui.output.inspect_failed"));
+      } else if (this.outputPreparation?.phase === "choosing") {
+        this.ports.notice(tr("gui.dialog.unavailable"));
       } else {
         this.ports.notice(tr("gui.recovery.output_preparation_failed"));
       }

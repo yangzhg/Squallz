@@ -22,7 +22,7 @@ function harness() {
     currentArchive: { id: 1, source: "squallz-archive://1", path: "/Archive/outer.zip", name: "outer.zip", encoding_override: null },
     screen: "extract", selectedPaths: () => new Set(["notes.txt"]),
     getDialogModule: async () => ({ open: async () => null }),
-    openNativeDialog: (_purpose, open, options) => open(options),
+    filePanel: (_purpose, open, options) => open(options),
     showNotice: (text) => calls.push(["notice", text]),
     submitCurrentArchiveJob: async (spec) => { calls.push(["submit", spec]); return true; },
     submitJob: async (spec) => { calls.push(["submit", spec]); return calls.length; },
@@ -39,12 +39,12 @@ function harness() {
 test("disposing extraction abandons a module load before native open and an already open picker after resolution", async () => {
   for (const loading of [false, true]) {
     const { session, context, calls } = harness();
-    const waiting = deferred();
+    const waiting = deferred(), started = deferred();
     let opens = 0;
-    if (loading) context.getDialogModule = () => waiting.promise;
-    context.openNativeDialog = () => { opens++; return waiting.promise; };
+    if (loading) context.getDialogModule = () => { started.resolve(); return waiting.promise; };
+    context.filePanel = () => { opens++; started.resolve(); return waiting.promise; };
     const choosing = session.chooseDestination();
-    await Promise.resolve();
+    await started.promise;
     assert.equal(session.choosing, true);
     session.dispose();
     waiting.resolve(loading ? { open: async () => "/late" } : "/late");
@@ -272,6 +272,29 @@ test("the Extract hint asks for a source before offering a destination", async (
   assert.equal(context.extractView.extractDestinationHint(), tr("gui.archive.extract_dialog_title"));
 });
 
+test("a cleared selection asks for entries without scanning the replacement archive", () => {
+  const { session, context } = harness();
+  session.open("selection", ["notes.txt"]);
+  context.currentArchive = { ...context.currentArchive, id: 2, source: "/Other.zip", path: "/Other.zip" };
+  session.sync();
+  assert.equal(session.input, null);
+  assert.equal(session.plan.phase, "idle");
+  assert.equal(context.extractView.extractPlanStatus().description, tr("gui.precondition.select_before_extract"));
+});
+
+test("a literal backslash in a Unix archive name never becomes an output directory", async () => {
+  const { session, context } = harness();
+  const path = "/Archive/Q1\\report.zip";
+  context.currentArchive = { ...context.currentArchive, path, source: path };
+  session.open("all", null);
+  assert.equal(session.input.dest, "/Archive");
+  assert.equal(context.extractView.extractDestinationDetail("same"), "/Archive");
+  await session.selectDestination("same");
+  assert.equal(session.destination, "/Archive");
+  assert.equal(session.review.batch.state.items[0].dest, "/Archive");
+  assert.equal(session.review.prepareNested(path, path, "reports/inner.zip").dest, "/Archive");
+});
+
 test("an ask-for-folder preset plans and writes only to the folder actually chosen", async () => {
   const { session, context, calls, display } = harness();
   const checked = [];
@@ -302,7 +325,7 @@ test("an ask-for-folder preset plans and writes only to the folder actually chos
   assert.equal(session.input, null, "cancelling the picker leaves the destination undecided");
   assert.deepEqual(checked, ["/default/archive"]);
   const folder = "/Archives/$&-selected ";
-  context.openNativeDialog = async () => folder;
+  context.filePanel = async () => folder;
   await session.start();
   assert.equal(session.destination, folder);
   assert.equal(calls.some(([kind]) => kind === "submit"), false);
@@ -311,7 +334,7 @@ test("an ask-for-folder preset plans and writes only to the folder actually chos
   assert.deepEqual(checked, ["/default/archive", folder]);
   assert.ok(context.extractView.extractDestinationHint().includes(folder));
   let chooserDefault;
-  context.openNativeDialog = async (_purpose, _open, options) => { chooserDefault = options.defaultPath; return null; };
+  context.filePanel = async (_purpose, _open, options) => { chooserDefault = options.defaultPath; return null; };
   await session.selectDestination("choose");
   assert.equal(chooserDefault, folder);
   await session.start();

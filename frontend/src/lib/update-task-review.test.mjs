@@ -18,12 +18,12 @@ const spec = () => ({ kind: "update", path: "/original/历史归档.zip", encodi
 
 function handlers(review) {
   const source = readSvelteScript(new URL("../App.svelte", import.meta.url), "App.ts");
-  const names = ["reviewTask", "submitArchiveUpdateReview", "chooseArchiveUpdateSource"];
+  const names = ["reviewTask", "submitArchiveUpdateReview", "chooseArchiveUpdateSource", "choosePaths"];
   const functions = selectFunctions(source, names);
   const calls = [];
   const context = { taskWindowMode:false, archiveUpdateReview:review, taskReviewScreen,
     screen:"updateReview", getDialogModule:async()=>({open:async()=>null}),
-    openNativeDialog:async(kind,open,options)=>{calls.push(["picker",kind,options]);return open(options);},
+    filePanel:async(kind,open,options)=>{calls.push(["picker",kind,options]);return open(options);},
     preventCreateSubmissionNavigation:()=>false, preventConvertSubmissionNavigation:()=>false,
     focusBlockingTaskIfAny:()=>false, setScreen:(screen)=>calls.push(["screen",screen]),
     dismissTaskDialog:async()=>calls.push(["dismiss"]), focusArchiveUpdateReview:()=>calls.push(["focus"]),

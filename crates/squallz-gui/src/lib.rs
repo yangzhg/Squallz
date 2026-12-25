@@ -86,6 +86,8 @@ pub fn run() {
             commands::record_validation_event,
             commands::is_validation_session,
             commands::platform_kind,
+            #[cfg(target_os = "macos")]
+            open_files::file_panel_ready,
             native_menu::update_native_menu,
             commands::take_validation_drop_paths,
             commands::browse_entries,

@@ -1,4 +1,5 @@
 import { runArchiveDiskPreflight, type ArchiveDiskPreflightOutcome } from "./archive-disk-preflight";
+import type { OutputDialogs } from "./native-dialog";
 import { DestinationInspectionError, destinationInspectionCancelled, refreshArchiveOutputAuthorization } from "./archive-output-authorization";
 import { ipc, isErrorDto, type CreatePlanDto, type DiskSpaceDto, type ErrorDto, type JobSpec } from "./ipc";
 
@@ -35,7 +36,7 @@ type WorkflowServices = {
   kind: "create" | "convert";
   ensureListener: () => Promise<void>;
   nextRequestId: () => string;
-  getDialogModule: () => Promise<typeof import("@tauri-apps/plugin-dialog")>;
+  getConfirm: OutputDialogs["getConfirm"];
   tr: (key: string) => string;
   notice: (message: string) => void;
   tError: (error: ErrorDto) => string;
@@ -201,7 +202,7 @@ export class ArchiveOutputWorkflow<P extends ArchiveOutputPending> {
         const refreshed = await refreshArchiveOutputAuthorization(spec, {
           path: spec.dest,
           inspect: () => this.inspect(spec.dest, spec.split_size !== null, spec.kind === "compress" ? spec.sfx_target : null, isCurrent),
-          isCurrent, confirm: async () => (await this.services.getDialogModule()).confirm,
+          isCurrent, confirm: this.services.getConfirm,
           tr: this.services.tr, message: `gui.${this.services.kind}.replace_changed`,
         });
         if (!isCurrent()) return;

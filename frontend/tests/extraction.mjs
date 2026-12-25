@@ -1,3 +1,7 @@
+import { evaluateFunctions, readSvelteScript } from "./source.mjs";
+
+const app = readSvelteScript(new URL("../src/App.svelte", import.meta.url), "App.ts");
+
 /** Direct extraction owners with replaceable desktop/browser boundary ports. */
 export async function extractionFixture(server) {
   const { ExtractWorkspaceSession } = await server.ssrLoadModule("/src/lib/extract-workspace.svelte.ts");
@@ -16,10 +20,7 @@ export async function extractionFixture(server) {
         platform: context.platformKind?.() ?? "macos",
         archiveTitle: context.currentArchive?.name ?? "archive",
       }),
-      choose: async (purpose, options, isCurrent) => {
-        const { open } = await context.getDialogModule();
-        return isCurrent() ? context.openNativeDialog(purpose, open, options) : null;
-      },
+      choose: evaluateFunctions(app, ["choosePaths"], context).choosePaths,
       submit: (spec) => context.submitJob(spec),
       submitArchive: (spec, success, missing) => context.submitCurrentArchiveJob(spec, success, missing),
       blocked: () => Boolean(context.focusBlockingTaskIfAny?.()),

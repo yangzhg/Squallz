@@ -876,6 +876,7 @@ export const ipc = {
     invoke<PasswordBookStatus>("forget_archive_password", { path }),
   isValidationSession: () => invoke<boolean>("is_validation_session"),
   platformKind: () => invoke<"macos" | "windows" | "linux">("platform_kind"),
+  filePanelReady: (prepare: boolean) => invoke<boolean>("file_panel_ready", { prepare }),
   takeOpenFiles: () => invoke<OpenFilesEvent>("take_open_files"),
   openFileListenerReady: () => invoke<OpenFilesEvent>("open_file_listener_ready"),
   applyIntegrationChanges: () =>

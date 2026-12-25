@@ -2,11 +2,11 @@ import type { DesktopPathPlatform } from "./desktop-path";
 import type { ArchiveInfo, JobSpec } from "./ipc";
 import type { Task } from "./jobs.svelte";
 import type { UiMode } from "./uiMode.svelte";
-import type { DialogModule, FilePicker } from "./native-dialog";
+import type { FilePicker, OutputDialogs } from "./native-dialog";
 
 export type RecoveryOutputKind = "export_sqz" | "repair_sqz" | "repair_zip" | "repair_recovery";
 
-export interface RecoverySessionPorts {
+export interface RecoverySessionPorts extends OutputDialogs {
   read(): Readonly<{
     active: boolean;
     mode: UiMode;
@@ -18,9 +18,7 @@ export interface RecoverySessionPorts {
     level: number;
     profile: string;
   }>;
-  dialogs(): Promise<DialogModule>;
-  openDialog: FilePicker<"open">;
-  saveDialog: FilePicker<"save">;
+  choose: FilePicker<"open">;
   submit(spec: JobSpec): Promise<number>;
   blocked(error: unknown): boolean;
   focusBlockingTask(): boolean;

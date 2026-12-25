@@ -1,11 +1,12 @@
 import { SvelteMap } from "svelte/reactivity";
+import type { FilePicker } from "./native-dialog";
 import { ExtractOptionsDraft, type ExtractDestinationMode, type ExtractScope, type ExtractTaskDraft } from "./extract-options-draft.svelte";
 import { ExtractPlanSession, type ExtractPlanInput } from "./extract-plan.svelte";
 import { ExtractReviewSession } from "./extract-review.svelte";
 import type { ArchiveInfo, ExtractArchivePresetOptions, ExtractPlanPreflightDto, JobSnapshot, JobSpec } from "./ipc";
 import { isTerminalSnapshotState } from "./job-snapshot";
-import type { DesktopPathPlatform } from "./desktop-path";
-import { dirname, formatBytes } from "./format";
+import { desktopDirname, type DesktopPathPlatform } from "./desktop-path";
+import { formatBytes } from "./format";
 import { tFallback as tr } from "./i18n.svelte";
 import { recordOperation } from "./history.svelte";
 
@@ -22,12 +23,7 @@ export interface ExtractWorkspacePort {
     platform: DesktopPathPlatform;
     archiveTitle: string;
   };
-  choose: (purpose: string, options: {
-    title: string;
-    multiple: boolean;
-    directory: boolean;
-    defaultPath?: string;
-  }, isCurrent: () => boolean) => Promise<string | string[] | null>;
+  choose: FilePicker<"open">;
   submit: (spec: JobSpec) => Promise<number>;
   submitArchive: (spec: JobSpec, success: string, missing: string) => Promise<boolean>;
   blocked: () => boolean;
@@ -61,31 +57,36 @@ export class ExtractWorkspaceSession {
   get needsDestination(): boolean {
     return !!this.archive && this.state.destinationMode === "choose" && !this.state.customDest;
   }
+  get needsSelection(): boolean {
+    return this.state.scope === "selection" && !this.state.selection.length;
+  }
+  get archiveParent(): string {
+    const { archive, platform } = this.port.read();
+    return archive ? desktopDirname(archive.path, platform) : tr("gui.empty.open_archive_first");
+  }
   get destination(): string {
     const { archive, defaultDirectory } = this.port.read();
     return archive ? this.options.requestedDestination({
       archiveFolder: this.port.archiveFolder(),
-      archiveParent: dirname(archive.path),
+      archiveParent: this.archiveParent,
       defaultDirectory,
     }) : tr("gui.empty.open_archive_first");
   }
   get smartBase(): string {
-    const { archive, defaultDirectory } = this.port.read();
-    return this.options.smartBase(defaultDirectory, archive ? dirname(archive.path) : this.destination);
+    return this.options.smartBase(this.port.read().defaultDirectory, this.archiveParent);
   }
   get displayDestination(): string {
     return this.destination || tr("gui.extract.destination_not_selected");
   }
   get effectiveDestination(): string {
     if (this.archive && this.state.destinationMode === "smart") {
-      if ((this.plan.phase === "ready" || this.plan.phase === "blocked") && this.plan.plan) return this.plan.plan.destination;
-      return tr("gui.extract.smart_destination_value", { base: this.destination });
+      return this.plan.plan?.destination ?? tr("gui.extract.smart_destination_value", { base: this.destination });
     }
     return this.displayDestination;
   }
   get input(): ExtractPlanInput | null {
     const { archive, screen } = this.port.read();
-    return archive && screen === "extract" && !this.needsDestination
+    return archive && screen === "extract" && !this.needsSelection && !this.needsDestination
       ? this.options.snapshotPlan(archive, this.destination) : null;
   }
 
@@ -213,7 +214,7 @@ export class ExtractWorkspaceSession {
       this.port.notice(tr("gui.extract.destination_picker_cancelled"));
       return false;
     } catch {
-      if (isCurrent()) this.port.notice(tr("gui.extract.destination_picker_requires_desktop_service"));
+      if (isCurrent()) this.port.notice(tr("gui.dialog.unavailable"));
       return false;
     } finally {
       if (this.#picker === request) this.#picker = null;
@@ -222,8 +223,7 @@ export class ExtractWorkspaceSession {
 
   get startPrerequisite(): string {
     return this.archiveRequiredReason || (this.choosing ? this.pickerWait : "")
-      || (this.state.scope === "selection" && this.state.selection.length === 0
-        ? tr("gui.precondition.select_before_extract") : "");
+      || (this.needsSelection ? tr("gui.precondition.select_before_extract") : "");
   }
 
   async start(): Promise<void> {

@@ -461,7 +461,7 @@
   let browseViewportHeight = $state(0);
   let archiveKeyboardRequest = 0;
   const refreshedUpdateJobs = new Set<number>();
-  let noticeTimer: ReturnType<typeof setTimeout> | null = null;
+  let visibilityState = $state<DocumentVisibilityState>();
   const screenParam = params.get("screen");
   let screen = $state<Screen>(
     screenIds.includes(screenParam as Screen) ? (screenParam as Screen) : "browse",
@@ -599,7 +599,7 @@
   });
   let createPrimaryFocusPending: object | null = null;
   const create: CreateSession = new CreateSession({
-    getDialogModule, openNativeDialog, saveNativeDialog, nextRequestId: nextPreflightRequestId,
+    getConfirm, choose: choosePaths, savePath, nextRequestId: nextPreflightRequestId,
     platform: platformKind, archiveStemName,
     read: () => ({ screen, mode, defaultDirectory: normalizedDefaultCreateDir(settingsSession.appliedGeneral.defaultCreateDir) }),
     presets: () => presets, notice: showNotice, submit: submitJob,
@@ -634,7 +634,7 @@
       platform: platformKind(), level: create.options.compressionLevel,
       profile: create.view.profileLabel(create.options.state.profile),
     }),
-    dialogs: getDialogModule, openDialog: openNativeDialog, saveDialog: saveNativeDialog,
+    getConfirm, choose: choosePaths, savePath,
     submit: submitJob, blocked: isJobSubmitBlocked, focusBlockingTask: () => Boolean(focusBlockingTaskIfAny()),
     notice: showNotice, extension: archiveExtensionMatch, stem: archiveStemName,
     extractDestination: extractDestForPath, mutationDisabledReason: archiveSourceMutationDisabledReason,
@@ -670,7 +670,6 @@
     targetLabel: "-",
     profileLabel: "-",
     methodLabel: "-",
-    destination: currentArchive?.path ?? openArchiveFirstLabel(),
   });
   let nestedPreview = $derived(previewSession.nested);
   let entryPreview = $derived(previewSession.file);
@@ -2857,7 +2856,7 @@
         settingsSession.setGeneral(kind === "create" ? "defaultCreateDir" : "defaultExtractDir", selected);
       }
     } catch {
-      showNotice(tr("gui.settings.folder.picker_requires_desktop_service"));
+      showNotice(tr("gui.dialog.unavailable"));
     }
   }
 
@@ -2908,8 +2907,6 @@
     showNotice(tr("gui.archive.opening_picker"));
     let selected: string | string[] | null = null;
     try {
-      const { open } = await getDialogModule();
-      if (!isCurrent()) return;
       // An unfiltered macOS dialog keeps arbitrary numbered volumes selectable.
       const filters: OpenDialogOptions["filters"] = platformKind() === "macos"
         ? undefined
@@ -2929,7 +2926,7 @@
             },
             { name: tr("gui.recovery.par2_files"), extensions: ["par2"] },
           ];
-      selected = await openNativeDialog("archive.open", open, {
+      selected = await choosePaths("archive.open", {
         title: tr(intent === "extract" ? "gui.archive.extract_dialog_title"
           : intent === "archiveInfo" ? "gui.archive.info_dialog_title" : "gui.archive.open_dialog_title"),
         multiple: false,
@@ -2938,7 +2935,7 @@
       }, isCurrent);
       if (!isCurrent()) return;
     } catch {
-      if (isCurrent()) showNotice(tr("gui.archive.open_requires_desktop_dialog"));
+      if (isCurrent()) showNotice(tr("gui.dialog.unavailable"));
       return;
     } finally {
       if (isCurrent()) {
@@ -3750,53 +3747,58 @@
   }
 
   function recordNativeDialogRequest(kind: string, options: NativeDialogOptions) {
-    const snapshot = options as {
-      title?: string;
-      multiple?: boolean;
-      directory?: boolean;
-      defaultPath?: string;
-      filters?: Array<{ name: string; extensions?: string[] }>;
-    };
+    const { title, multiple, directory, defaultPath, filters } = options as OpenDialogOptions;
     recordValidationEvent("frontend.dialog.request", {
       kind,
       lang: currentLang(),
       platform: platformKind(),
-      title: snapshot.title ?? null,
-      multiple: snapshot.multiple === true,
-      directory: snapshot.directory === true,
-      has_default_path: typeof snapshot.defaultPath === "string" && snapshot.defaultPath.length > 0,
-      default_name: typeof snapshot.defaultPath === "string" ? pathBaseName(snapshot.defaultPath) : null,
-      filters: (snapshot.filters ?? []).map((filter) => ({
-        name: filter.name,
-        extensions: filter.extensions ?? [],
-      })),
+      title: title ?? null,
+      multiple: multiple === true,
+      directory: directory === true,
+      has_default_path: Boolean(defaultPath),
+      default_name: defaultPath ? pathBaseName(defaultPath) : null,
+      filters: filters ?? [],
     });
+  }
+
+  async function getConfirm() {
+    return (await getDialogModule()).confirm;
   }
 
   async function choosePaths(kind: string, options: OpenDialogOptions, isCurrent = () => true) {
     const { open } = await getDialogModule();
-    return isCurrent() ? openNativeDialog(kind, open, options, isCurrent) : null;
+    return isCurrent() ? filePanel(kind, open, options, isCurrent) : null;
   }
 
-  function openNativeDialog(kind: string, open: DialogModule["open"], options: OpenDialogOptions, isCurrent?: () => boolean) {
-    return filePanel(kind, options, () => open(options), isCurrent);
+  async function savePath(kind: string, options: SaveDialogOptions, isCurrent = () => true) {
+    const { save } = await getDialogModule();
+    return isCurrent() ? filePanel(kind, save, options, isCurrent) : null;
   }
 
-  function saveNativeDialog(kind: string, save: DialogModule["save"], options: SaveDialogOptions, isCurrent?: () => boolean) {
-    return filePanel(kind, options, () => save(options), isCurrent);
-  }
-
-  function filePanel<T>(kind: string, options: NativeDialogOptions, show: () => Promise<T>, isCurrent = () => true) {
+  function filePanel<O extends NativeDialogOptions, T>(
+    kind: string, show: (options: O) => Promise<T>, options: O, isCurrent = () => true,
+  ) {
     return withNativeDialog(async () => {
-      // AppKit attaches the sheet to its parent. Order it forward without forcing app activation.
-      if (nativeDialogCount === 1 && platformKind() === "macos") {
-        const { getCurrentWindow } = await import("@tauri-apps/api/window");
-        await getCurrentWindow().show();
-        if (!isCurrent()) return null;
-      }
+      if (platformKind() === "macos") await prepareFilePanel(isCurrent);
+      if (!isCurrent()) return null;
       recordNativeDialogRequest(kind, options);
-      return show();
+      return show(options);
     });
+  }
+
+  async function prepareFilePanel(isCurrent: () => boolean): Promise<void> {
+    if (nativeDialogCount !== 1) throw new Error("dialog-busy");
+    // Timer delivery can pause on another Space. A delayed callback must not
+    // show a stale sheet, even if the parent is now visible again.
+    const deadline = Date.now() + 1500;
+    for (const delay of [0, 40, 80, 160, 320, 640]) {
+      if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
+      if (!isCurrent()) return;
+      if (Date.now() >= deadline) break;
+      const ready = await ipc.filePanelReady(delay === 0);
+      if (!isCurrent() || (ready && Date.now() < deadline)) return;
+    }
+    throw new Error("dialog-unavailable");
   }
 
   async function withNativeDialog<T>(show: () => Promise<T>): Promise<T> {
@@ -4575,29 +4577,27 @@
     const excludes = content_policy === "custom" ? [...create.options.excludeRules] : [];
     const level = create.options.compressionLevel;
     const profile = create.view.profileLabel(create.options.state.profile);
-    const canAddToOriginalArchive = () => {
-      if (!isCurrentArchiveAddPreparation(request)) return false;
-      const reason = archiveMutationDisabledReason();
-      if (reason) showNotice(reason);
-      return !reason;
-    };
+    const isCurrent = () => isCurrentArchiveAddPreparation(request);
     archiveAddPreparation = request;
     try {
       let selected: string | string[] | null;
       try {
-        const { open } = await getDialogModule();
-        if (!canAddToOriginalArchive()) return;
-        selected = await openNativeDialog("archive.add-files", open, {
+        selected = await choosePaths("archive.add-files", {
           title: tr("gui.add.choose_files_to_add"),
           multiple: true,
           directory: false,
-        }, () => isCurrentArchiveAddPreparation(request));
+        }, () => isCurrent() && !archiveMutationDisabledReason());
       } catch {
-        if (!isCurrentArchiveAddPreparation(request)) return;
-        showNotice(tr("gui.add.picker_failed"));
+        if (!isCurrent()) return;
+        showNotice(tr("gui.dialog.unavailable"));
         return;
       }
-      if (!canAddToOriginalArchive()) return;
+      if (!isCurrent()) return;
+      const reason = archiveMutationDisabledReason();
+      if (reason) {
+        showNotice(reason);
+        return;
+      }
       const add = Array.isArray(selected) ? selected : selected ? [selected] : [];
       if (add.length === 0) {
         showNotice(tr("gui.add.cancelled"));
@@ -5438,8 +5438,7 @@
   }
 
   async function chooseMacosSfxPublishOutput(suggested: string): Promise<string | null> {
-    const { save } = await getDialogModule();
-    return saveNativeDialog("sfx.publish-macos", save, {
+    return savePath("sfx.publish-macos", {
       title: tr("gui.sfx_publish.choose_output"),
       defaultPath: suggested,
       filters: [{
@@ -5910,12 +5909,10 @@
     if (screen !== "updateReview") return;
     const path = archiveUpdateReview.draft?.operations.find((row) => row.id === id)?.value;
     await archiveUpdateReview.chooseSource(id, async (isCurrent) => {
-      const { open } = await getDialogModule();
-      if (!isCurrent() || screen !== "updateReview") return null;
-      const selected = await openNativeDialog("update-review.source", open, {
+      const selected = await choosePaths("update-review.source", {
         title: kind === "folder" ? tr("gui.update_review.choose_folder") : tr("gui.update_review.choose_file"),
         multiple: false, directory: kind === "folder", defaultPath: path || undefined,
-      }, isCurrent);
+      }, () => isCurrent() && screen === "updateReview");
       return Array.isArray(selected) ? selected[0] ?? null : selected;
     });
   }
@@ -6337,9 +6334,7 @@
   }
 
   function clearNotice() {
-    if (noticeTimer) clearTimeout(noticeTimer);
     appNotice = null;
-    noticeTimer = null;
   }
 
   $effect(() => {
@@ -6352,11 +6347,13 @@
     clearNotice();
     queuedNoticeId = queuedJobId;
     appNotice = message;
-    noticeTimer = setTimeout(() => {
-      appNotice = null;
-      noticeTimer = null;
-    }, 2600);
   }
+
+  $effect(() => {
+    if (!appNotice || visibilityState === "hidden") return;
+    const timer = setTimeout(clearNotice, 2600);
+    return () => clearTimeout(timer);
+  });
 
   const convertRouteBridge: ConvertRouteBridge = {
     openArchive: () => void runAppAction("open_archive"),
@@ -6368,8 +6365,8 @@
     tError: (error) => isErrorDto(error) ? tError(error) : String(error),
     showNotice,
     ensurePreflightListener: create.ensureEvents,
-    getDialogModule,
-    saveNativeDialog,
+    getConfirm,
+    savePath,
     submitJob,
     focusBlockingTaskIfAny: () => Boolean(focusBlockingTaskIfAny()),
     isJobSubmitBlocked,
@@ -6583,6 +6580,8 @@
   }
 </script>
 
+<svelte:document bind:visibilityState />
+
 {#snippet archivePath(classic: boolean)}
   {@const root = classic ? archiveTitle() : tr("gui.nav.root_short")}
   {#if classic || archiveDirs.length}
@@ -6737,7 +6736,7 @@
   <ToastHost
       rootClass={`themed-root palette-${settingsSession.colors.palette} theme-${activeTheme}`}
       rootVariables={customPaletteVariables()}
-      blocked={modeSelectionBlocked || blockingModalVisible()}
+      blocked={visibilityState === "hidden" || modeSelectionBlocked || blockingModalVisible()}
     />
 
   {#if taskCenterVisible()}
@@ -7381,7 +7380,7 @@
             .replace("{source}", convertRouteStatus.sourceFormat)
             .replace("{target}", convertRouteStatus.targetLabel)}</span>
           <span>{convertRouteStatus.profileLabel} · {convertRouteStatus.methodLabel}</span>
-          <strong>{tr("gui.convert.status_destination").replace("{destination}", convertRouteStatus.destination)}</strong>
+          <strong>{currentTaskStatusLabel()}</strong>
         {:else if screen === "extract"}
           {@const extractActionStatus = extractView.extractActionLabel()}
           {@const extractScopeStatus = `${extractView.extractSelectionLabel()} · ${extractView.extractDestinationTitle(extraction.state.destinationMode)}`}

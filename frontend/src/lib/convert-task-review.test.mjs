@@ -7,6 +7,8 @@ test.after(() => server.close());
 const { convertSessionFor } = await server.ssrLoadModule("/src/lib/convert-session.svelte.ts");
 const { CreateOptionsDraft } = await server.ssrLoadModule("/src/lib/create-options-draft.svelte.ts");
 const { ipc } = await server.ssrLoadModule("/src/lib/ipc.ts");
+const { render } = await server.ssrLoadModule("svelte/server");
+const { default: ConvertWorkspace } = await server.ssrLoadModule("/src/components/ConvertWorkspace.svelte");
 
 const originalArchive = { id: 1, path: "/original/photos.7z", source: "/original/photos.7z",
   name: "photos.7z", format: "7z", entry_count: 3, garbled_count: 0, non_utf8_name_count: 0,
@@ -24,8 +26,8 @@ function harness(t) {
     getArchive: () => archive, tr: englishTranslate, tError: () => "Read/write error",
     openArchive: () => calls.push(["open"]),
     showNotice: (message) => calls.push(["notice", message]), ensurePreflightListener: async () => {},
-    getDialogModule: async () => ({ save() {}, confirm: async () => { calls.push(["confirm"]); return true; } }),
-    saveNativeDialog: async (_kind, _save, options) => { calls.push(["save", options.defaultPath]); return options.defaultPath; },
+    getConfirm: async () => async () => { calls.push(["confirm"]); return true; },
+    savePath: async (_kind, options) => { calls.push(["save", options.defaultPath]); return options.defaultPath; },
     submitJob: async (spec) => { calls.push(["submit", spec]); return 42; },
     focusBlockingTaskIfAny: () => false, isJobSubmitBlocked: () => false,
     jobSubmitBlockedMessage: () => "Busy", recordQueuedOperation: (title) => calls.push(["queued", title]),
@@ -85,6 +87,22 @@ test("conversion offers an archive picker until a source is opened", (t) => {
   assert.equal(session.surface("modern").start.disabled, false);
 });
 
+test("conversion separates save dialog errors from cancellation and permits retry", async (t) => {
+  const { session, bridge, calls } = harness(t);
+  const save = bridge.savePath;
+  bridge.savePath = async () => { throw new Error("save dialog unavailable"); };
+  session.surface("modern").start.onSelect();
+  await waitFor(() => calls.length === 1);
+  assert.deepEqual(calls[0], ["notice", englishTranslate("gui.dialog.unavailable")]);
+  bridge.savePath = async () => null;
+  session.surface("modern").start.onSelect();
+  await waitFor(() => calls.length === 2);
+  assert.deepEqual(calls[1], ["notice", englishTranslate("gui.convert.destination_selection_cancelled")]);
+  bridge.savePath = save;
+  session.surface("modern").start.onSelect();
+  await waitFor(() => session.surface("modern").review !== null);
+});
+
 test("review restores conversion options and obtains a fresh output authorization before submission", async (t) => {
   const { session, calls } = harness(t);
   session.surface("modern").protection.onPasswordInput("unrelated-password");
@@ -98,7 +116,7 @@ test("review restores conversion options and obtains a fresh output authorizatio
   assert.equal(surface.protection.password, "");
   assert.equal(surface.protection.passwordConfirmation, "");
   assert.equal(surface.review, null);
-  assert.match(surface.destination.path, /^\/output\/Original\.ZIP/);
+  assert.match(surface.destination, /^\/output\/Original\.ZIP/);
   assert.equal(calls.length, 0);
   surface.start.onSelect();
   await waitFor(() => session.surface("modern").review !== null);
@@ -122,11 +140,42 @@ test("review restores conversion options and obtains a fresh output authorizatio
   assert.equal(calls.filter(([name]) => name === "confirm").length, 2);
 });
 
+test("both conversion layouts show the exact checked path, volumes and budgets in each language", async (t) => {
+  const { loadLocale, tFallback: tr } = await server.ssrLoadModule("/src/lib/i18n.svelte.ts");
+  const { session, bridge } = harness(t);
+  const dest = "/output/$& 周末计划.zip";
+  assert.equal(session.restoreTaskDraft(draft({ dest })), true);
+  for (const variant of ["modern", "classic"]) {
+    const surface = session.surface(variant);
+    assert.ok(surface.destination.startsWith(dest));
+    const { body } = render(ConvertWorkspace, { props: { variant, surface } });
+    assert.equal(body.replaceAll("&amp;", "&").split(dest).length, 2, "one literal output path next to the action");
+  }
+  bridge.tr = tr;
+  bridge.savePath = async () => dest;
+  assert.equal(session.restoreTaskDraft(draft()), true);
+  session.surface("modern").start.onSelect();
+  await waitFor(() => session.surface("modern").review !== null);
+  for (const lang of ["en-US", "zh-CN"]) {
+    await loadLocale(lang);
+    for (const variant of ["modern", "classic"]) {
+      const surface = session.surface(variant);
+      const { body } = render(ConvertWorkspace, { props: { variant, surface } });
+      assert.equal(body.replaceAll("&amp;", "&").split(dest).length, 2, "one full checked path next to confirmation");
+      assert.ok(body.includes(tr("gui.convert.review.heading")));
+      assert.ok(body.includes(tr("gui.convert.review.numbered_volumes", { count: 2, size: "117.7 MB" })));
+      assert.ok(body.includes(tr("gui.output.review.output_budget")));
+      assert.ok(body.includes(tr("gui.convert.review.confirm")));
+      assert.doesNotMatch(body, /gui\.(?:convert|create|output)\.|NaN|\{(?:size|entries|count|path)\}/);
+    }
+  }
+});
+
 test("format changes update the restored destination and explicit size changes replace exact bytes", async (t) => {
   const { session, calls } = harness(t);
   assert.equal(session.restoreTaskDraft(draft()), true);
   session.surface("modern").formats.find((item) => item.id === "7z").onSelect();
-  assert.match(session.status().destination, /^\/output\/Original\.7z/);
+  assert.match(session.surface("modern").destination, /^\/output\/Original\.7z/);
   assert.equal(session.surface("modern").protection.splitMode, "generic");
   session.surface("modern").protection.onCustomSplitAmountInput("2");
   session.surface("modern").start.onSelect();
@@ -134,17 +183,17 @@ test("format changes update the restored destination and explicit size changes r
   assert.equal(calls.find(([name]) => name === "plan")[1].split_size, 2 * 1024 ** 2);
   session.surface("modern").review.onCancel();
   assert.equal(session.restoreTaskDraft(draft({ dest: "/output/Original.swm", split_mode: "native" })), true);
-  assert.match(session.status().destination, /^\/output\/Original\.swm/);
+  assert.match(session.surface("modern").destination, /^\/output\/Original\.swm/);
   session.surface("modern").protection.onSplitPresetChange("none");
-  assert.equal(session.status().destination, "/output/Original.wim");
+  assert.equal(session.surface("modern").destination, "/output/Original.wim");
   assert.equal(session.restoreTaskDraft(draft({ dest: "/output/Original.TZST", split_size: null, split_mode: "generic" })), true);
-  assert.equal(session.status().destination, "/output/Original.TZST");
+  assert.equal(session.surface("modern").destination, "/output/Original.TZST");
 });
 
 test("active checks and unconfirmed plans are not overwritten by a failed task review", async (t) => {
   const { session, bridge, calls } = harness(t);
   let finishPicker;
-  bridge.saveNativeDialog = () => new Promise((resolve) => { finishPicker = resolve; });
+  bridge.savePath = () => new Promise((resolve) => { finishPicker = resolve; });
   session.surface("modern").start.onSelect();
   await waitFor(() => Boolean(finishPicker));
   assert.equal(session.restoreTaskDraft(draft()), false);
@@ -232,6 +281,14 @@ test("conversion retains invalid numeric input separately from the slider until 
     assert.equal(compression.custom.value, value);
     assert.match(compression.custom.error, /1 to 9/);
     assert.equal(start.disabled, true);
+    for (const variant of ["modern", "classic"]) {
+      const { body } = render(ConvertWorkspace, { props: { variant, surface: session.surface(variant) } });
+      assert.match(body, /<input[^>]*type="range"[^>]*value="6"/);
+      const number = body.match(/<input[^>]*custom-level-number[^>]*>/)?.[0];
+      assert.match(number, /create-option-input/);
+      assert.match(number, new RegExp(`value="${value}"`));
+      assert.match(number, new RegExp(`aria-describedby="${variant}-convert-custom-level-error"`));
+    }
   }
   session.surface("classic").compression.custom.onInput({ currentTarget: { value: "7" } });
   assert.equal(session.surface("modern").compression.level, 7);

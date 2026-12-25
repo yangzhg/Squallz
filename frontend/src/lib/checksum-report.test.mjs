@@ -388,8 +388,8 @@ test("checksum report navigation and copying stay bound to the selected task", a
   ipc.tempDir = async () => "/temporary";
   const session = convertSessionFor({}, {
     getArchive: () => archive, tr: run.context.tr, tError: () => "Read/write error", showNotice: run.context.showNotice,
-    ensurePreflightListener: async () => {}, getDialogModule: async () => ({ save() {}, confirm: async () => true }),
-    saveNativeDialog: async () => "/output/photos.7z",
+    ensurePreflightListener: async () => {}, getConfirm: async () => async () => true,
+    savePath: async () => "/output/photos.7z",
     submitJob: async () => { run.calls.push(["convert-submit"]); return 42; },
     focusBlockingTaskIfAny: () => false, isJobSubmitBlocked: () => false, jobSubmitBlockedMessage: () => "Busy",
     recordQueuedOperation() {}, archiveStemName: (name) => name.replace(/\.[^.]+$/, ""), platform: () => "macos",

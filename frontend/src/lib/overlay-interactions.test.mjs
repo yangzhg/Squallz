@@ -107,7 +107,7 @@ test("outside pointer dismissal leaves focus to the clicked control", () => {
 });
 
 function nativeDialogHarness(dialog = {}) {
-  const functions = selectFunctions(app, ["filePanel", "withNativeDialog", "openNativeDialog", "saveNativeDialog", "getDialogModule", "blockingModalVisible"]);
+  const functions = selectFunctions(app, ["filePanel", "prepareFilePanel", "withNativeDialog", "choosePaths", "savePath", "getDialogModule", "blockingModalVisible"]);
   const questionEffect = app.statements.find((node) => ts.isExpressionStatement(node)
     && node.getText(app).startsWith("$effect(") && node.getText(app).includes("const questionTaskId"));
   assert.ok(questionEffect);
@@ -124,7 +124,7 @@ function nativeDialogHarness(dialog = {}) {
   };
   vm.createContext(context);
   const api = vm.runInContext(compileTestScript(functions.map((node) => node.getText(app)).join("\n"))
-    + "\n({ openNativeDialog, saveNativeDialog, getDialogModule, blockingModalVisible })", context);
+    + "\n({ filePanel, choosePaths, savePath, getDialogModule, blockingModalVisible })", context);
   return { api, context, showQuestion: () => vm.runInContext(compileTestScript(questionEffect.getText(app)), context) };
 }
 
@@ -132,8 +132,8 @@ test("native open and save dialogs defer task questions until every dialog settl
   const run = nativeDialogHarness();
   let finishOpen;
   let finishSave;
-  const open = run.api.openNativeDialog("open", () => new Promise((resolve) => { finishOpen = resolve; }), {});
-  const save = run.api.saveNativeDialog("save", () => new Promise((resolve) => { finishSave = resolve; }), {});
+  const open = run.api.filePanel("open", () => new Promise((resolve) => { finishOpen = resolve; }), {});
+  const save = run.api.filePanel("save", () => new Promise((resolve) => { finishSave = resolve; }), {});
   assert.equal(run.context.nativeDialogCount, 2);
   assert.equal(run.api.blockingModalVisible(), true);
   run.showQuestion();
@@ -151,35 +151,68 @@ test("native open and save dialogs defer task questions until every dialog settl
   assert.equal(run.context.rememberedFocus, 1);
 });
 
-test("macOS orders the parent window forward before open and save sheets, without activating other windows", async () => {
-  const capability = JSON.parse(readFileSync(new URL("../../../crates/squallz-gui/capabilities/default.json", import.meta.url)));
-  assert.ok(capability.windows.includes("main") && capability.permissions.includes("core:window:allow-show"));
-  const run = nativeDialogHarness();
+test("macOS waits for a visible sheet parent and prepares it only once per request", async () => {
   const calls = [];
+  const run = nativeDialogHarness({
+    open: (input) => { calls.push(input); return null; },
+    save: () => { calls.push("save"); return null; },
+  });
   run.context.platformKind = () => "macos";
-  run.context.require = (name) => {
-    assert.equal(name, "@tauri-apps/api/window");
-    return { getCurrentWindow: () => ({ show: async () => {
-      assert.equal(run.api.blockingModalVisible(), true);
-      await Promise.resolve();
-      calls.push("show");
-    } }) };
-  };
+  run.context.setTimeout = (resume) => resume();
+  run.context.ipc = { filePanelReady: async (prepare) => {
+    assert.equal(run.api.blockingModalVisible(), true);
+    calls.push(prepare);
+    return !prepare;
+  } };
   const options = { directory: false, multiple: true };
-  await run.api.openNativeDialog("create.files", (input) => { calls.push(input); return null; }, options);
-  await run.api.saveNativeDialog("create.save-archive", () => { calls.push("save"); return null; }, {});
-  let current = true;
-  const stale = run.api.openNativeDialog("extract.destination", assert.fail, {}, () => current);
+  await run.api.choosePaths("create.files", options);
+  await run.api.savePath("create.save-archive", {});
+  assert.deepEqual(calls, [true, false, options, true, false, "save"]);
+  assert.equal(run.api.blockingModalVisible(), false);
+});
+
+test("macOS abandons stale, overlapping and off-screen sheets and allows a fresh retry", async () => {
+  const run = nativeDialogHarness();
+  const open = (show = assert.fail, current) => run.api.filePanel("archive.open", show, {}, current);
+  run.context.platformKind = () => "macos";
+  let current = true, ready = true, now = 0, probes = 0;
+  run.context.ipc = { filePanelReady: async () => { probes++; return ready; } };
+  run.context.Date = { now: () => now };
+  const stale = open(assert.fail, () => current);
+  const duplicate = open();
   current = false;
+  await assert.rejects(duplicate, /dialog-busy/);
   assert.equal(await stale, null);
-  assert.deepEqual(calls, ["show", options, "show", "save", "show"]);
+  assert.equal(probes, 1);
+  ready = false;
+  run.context.setTimeout = (resume) => { now += 5000; ready = true; resume(); };
+  await assert.rejects(open(), /dialog-unavailable/);
+  assert.equal(probes, 2, "a suspended webview cannot reopen an expired picker");
+  ready = false;
+  run.context.setTimeout = (resume, delay) => { now += delay; resume(); };
+  await assert.rejects(open(), /dialog-unavailable/);
+  assert.equal(run.api.blockingModalVisible(), false);
+  ready = true;
+  assert.equal(await open(async () => "retry.zip"), "retry.zip");
+  assert.equal(run.api.blockingModalVisible(), false);
+});
+
+test("navigation after native readiness still prevents presentation", async () => {
+  const run = nativeDialogHarness({ open: assert.fail });
+  let current = true;
+  run.context.platformKind = () => "macos";
+  run.context.ipc = { filePanelReady: () => ({ then(resolve) {
+    resolve(true);
+    queueMicrotask(() => { current = false; });
+  } }) };
+  assert.equal(await run.api.choosePaths("archive.open", {}, () => current), null);
   assert.equal(run.api.blockingModalVisible(), false);
 });
 
 test("native dialog failure releases its blocker and other modal forms defer questions", async () => {
   const run = nativeDialogHarness();
   const failure = new Error("native dialog unavailable");
-  await assert.rejects(run.api.openNativeDialog("open", () => { throw failure; }, {}), (error) => error === failure);
+  await assert.rejects(run.api.filePanel("open", () => { throw failure; }, {}), (error) => error === failure);
   assert.equal(run.context.nativeDialogCount, 0);
   assert.equal(run.api.blockingModalVisible(), false);
   run.context.editorVisible = true;

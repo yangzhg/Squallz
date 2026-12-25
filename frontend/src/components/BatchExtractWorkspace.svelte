@@ -86,7 +86,7 @@
           </div>
           <p class="operation-path">{row.displayPath}</p>
           <label class="operation-destination-field" for={`batch-destination-${index}`}>
-            {tr("gui.batch.destination")}
+            {tr(draft.smart ? "gui.extract.smart_base" : "gui.extract.final_destination")}
           </label>
           <div class="operation-control">
             <input class="operation-input" id={`batch-destination-${index}`} value={row.dest}

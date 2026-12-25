@@ -95,7 +95,7 @@ async function updateRefreshEffect(server, archive, jobs) {
   assert.ok(effect);
   const names = new Set([
     "pendingArchiveUpdateJobs", "openArchivePath", "finishOpenedArchive",
-    "openArchiveFromDialog", "dismissArchivePicker",
+    "openArchiveFromDialog", "choosePaths", "dismissArchivePicker",
   ]);
   const helpers = selectFunctions(source, names);
   assert.equal(helpers.length, names.size);
@@ -127,7 +127,7 @@ async function updateRefreshEffect(server, archive, jobs) {
     setScreen: (screen) => { context.screen = screen; },
     platformKind: () => "macos",
     getDialogModule: async () => ({ open: async () => null }),
-    openNativeDialog: (_id, open, options) => open(options),
+    filePanel: (_id, open, options) => open(options),
     showNotice: (notice) => notices.push(notice), tr: englishTranslate,
     $effect: (callback) => callback(), untrack: (callback) => callback(),
   };

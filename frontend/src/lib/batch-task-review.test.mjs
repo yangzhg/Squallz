@@ -72,7 +72,7 @@ function harness() {
     extractOverwriteModes: ["ask","skip","overwrite","rename"], extractOverwriteLabel: (mode) => mode,
     extractSymlinkModes: ["preserve","skip","follow"], extractSymlinkLabel: (mode) => mode,
     getDialogModule: async () => ({open:async () => null}),
-    openNativeDialog: async (_key,open,options) => open(options),
+    filePanel: async (_key,open,options) => open(options),
   };
   context.settingsSession = new SettingsSession({ platform: context.platformKind, tr: context.tr, emit() {} });
   context.recoverySession = new RecoverySession({
@@ -257,6 +257,9 @@ test("partial success restores only identified failures and ambiguous results pr
   }
   const duplicate={...job,items:[job.items[0],{...job.items[0],dest:"/different"}]};
   assert.equal(run.context.extraction.review.batch.restoreTask(duplicate, [{ archive: job.items[0].path }], 1, duplicate), false);
+  assert.equal(run.context.extraction.review.batch.restoreTask(duplicate,
+    [{ archive: job.items[0].path }, { archive: "/missing.zip" }], 2, duplicate), false,
+    "one duplicate and one missing archive must not cancel each other out");
   assert.deepEqual(plain(run.context.extraction.review.batch.state), saved);
   assert.equal(run.context.extraction.review.batch.revision, revision);
   const windows={...job,items:[{...job.items[0],path:"C:\\Sources\\A.zip"}]};
@@ -408,6 +411,27 @@ test("batch review matches displayed failures while submitting the original opaq
     "display identity remains exact while encoding uses platform path equivalence");
 });
 
+test("batch additions preserve same-name inner archives and deduplicate real sources by platform", async () => {
+  const run = harness();
+  const displayed = spec();
+  displayed.items[1].path = displayed.items[0].path;
+  displayed.items[2].path = "C:\\Reports\\Scan.zip";
+  const actual = plain(displayed);
+  actual.items[0].path = "squallz-archive://1";
+  actual.items[1].path = "squallz-archive://2";
+  run.context.platformKind = () => "windows";
+  await run.reviewTask({ state: "failed", spec: actual }, displayed);
+  run.context.getDialogModule = async () => ({ open: async () => [
+    "c:/reports/scan.zip", "C:\\New\\A.zip", "c:/new/a.zip", "C:\\Elsewhere\\A.zip",
+  ] });
+  await run.context.extraction.review.choose("batch");
+  const job = run.context.extraction.review.batch.snapshotRun();
+  assert.deepEqual(job.items.map((item) => item.path),
+    [...actual.items.map((item) => item.path), "C:\\New\\A.zip", "C:\\Elsewhere\\A.zip"]);
+  assert.equal(job.items[2].dest, actual.items[2].dest);
+  assert.equal(job.items[3].dest, "C:\\New");
+});
+
 test("submission locks a batch against edits, duplicate submits and incoming selections; errors preserve its draft", async () => {
   const run=harness();
   await run.reviewTask({state:"failed",spec:spec()});
@@ -453,11 +477,13 @@ test("native selection adds without duplication, changes the chosen destination 
   run.context.getDialogModule = async () => ({ open: async () => [spec().items[0].path] });
   await run.context.extraction.review.choose("batch");
   assert.equal(run.context.extraction.review.batch.revision, ++revision, "accepted duplicate-only selection still advances revision");
+  assert.match(run.calls.at(-1)[1], /already in the batch/);
   assert.deepEqual(plain(run.context.extraction.review.batch.state), saved);
   run.context.getDialogModule = async () => ({ open: async () => [] });
   for (const index of [null, 1]) {
     await run.context.extraction.review.choose("batch", index);
     assert.equal(run.context.extraction.review.batch.revision, ++revision, "an accepted empty native selection advances revision");
+    assert.match(run.calls.at(-1)[1], /cancelled/);
     assert.deepEqual(plain(run.context.extraction.review.batch.state), saved);
   }
   run.context.getDialogModule=async()=>({open:async()=>null});
@@ -488,14 +514,14 @@ test("leaving batch review abandons loading and open choosers without unlocking 
         let opened = 0;
         run.context.getDialogModule = phase === "loading" ? () => { started(); return oldResult; }
           : async () => ({open:async()=>null});
-        run.context.openNativeDialog = () => { opened++; started(); return oldResult; };
+        run.context.filePanel = () => { opened++; started(); return oldResult; };
         const oldChoice = run.context.extraction.review.choose("batch", index); await ready;
         assert.equal(run.context.extraction.review.locked("batch"), true);
         run.setScreen("settingsGeneral"); run.setScreen("batch");
         assert.equal(run.context.extraction.review.locked("batch"), false, "navigation must release the abandoned chooser");
         let completeNew;
         run.context.getDialogModule = async () => ({open:async()=>null});
-        run.context.openNativeDialog = () => { opened++; return new Promise(resolve => { completeNew = resolve; }); };
+        run.context.filePanel = () => { opened++; return new Promise(resolve => { completeNew = resolve; }); };
         const newChoice = run.context.extraction.review.choose("batch", index);
         await new Promise(resolve => setImmediate(resolve));
         const noticeCount = run.calls.filter(([kind]) => kind === "notice").length;

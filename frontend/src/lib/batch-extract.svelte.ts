@@ -1,7 +1,6 @@
 import type { JobSpec } from "./ipc";
-import { sameDesktopPath, type DesktopPathPlatform } from "./desktop-path";
-import { createSourcePaths, mergeCreateSources } from "./create-sources";
-import { dirname } from "./format";
+import { desktopDirname, desktopPathKey, type DesktopPathPlatform } from "./desktop-path";
+import type { ExtractPolicyChange } from "./extract-options-draft.svelte";
 
 type BatchJob = Extract<JobSpec, { kind: "batch_extract" }>;
 type BatchExtractItemDraft = Readonly<Omit<BatchJob["items"][number], "password">> & { readonly displayPath: string };
@@ -15,74 +14,65 @@ type BatchExtractContext = {
   platform: DesktopPathPlatform;
 };
 export type BatchExtractEdit =
+  | ExtractPolicyChange
   | { kind: "smart"; value: boolean }
-  | { kind: "overwrite"; value: BatchJob["overwrite"] }
-  | { kind: "symlinks"; value: BatchJob["symlinks"] }
   | { kind: "destination"; index: number; value: string }
   | { kind: "remove"; index: number };
 
 /** Revisioned batch edits, immutable submissions and unambiguous failed-item restoration. */
 export class BatchExtractDraft {
-  #draft = $state<BatchExtractDraftState | null>(null);
+  #draft = $state.raw<BatchExtractDraftState | null>(null);
   #revision = 0;
 
   constructor(private readonly context: () => BatchExtractContext) {}
 
-  get state(): BatchExtractDraftState {
-    if (this.#draft !== null) return this.#draft;
-    const context = this.context();
-    return this.#newDraft(context.fallbackPaths, context);
-  }
-
+  get state(): BatchExtractDraftState { return this.#draft ?? this.#withSources(); }
   get revision(): number { return this.#revision; }
 
   replaceSources(paths: readonly string[]): void {
-    this.#commit(this.#newDraft(paths, this.context()));
+    this.#commit(this.#withSources(paths));
   }
 
-  edit(change: BatchExtractEdit): void {
-    this.#commit(this.#edited(this.state, change));
+  edit(change: BatchExtractEdit, draft = this.state): void {
+    if (change.kind === "destination") {
+      const items = draft.items.map((item, i) => i === change.index ? { ...item, dest: change.value } : item);
+      this.#commit({ ...draft, items });
+    } else if (change.kind === "remove") {
+      this.#commit({ ...draft, items: draft.items.filter((_, i) => i !== change.index) });
+    } else this.#commit({ ...draft, [change.kind]: change.value });
   }
 
   acceptSelection(paths: readonly string[], index: number | null, captured: BatchExtractDraftState): number {
-    if (index !== null) {
-      // An empty native selection still advances revision without materializing the fallback.
-      const draft = paths[0]
-        ? this.#edited(captured, { kind: "destination", index, value: paths[0] })
-        : this.#draft;
-      this.#commit(draft);
-      return 0;
+    // An empty native selection advances revision without materializing the fallback.
+    if (!paths.length) this.#commit(this.#draft);
+    else if (index !== null) this.edit({ kind: "destination", index, value: paths[0] }, captured);
+    else {
+      const next = this.#withSources(paths, captured);
+      this.#commit(next);
+      return next.items.length - captured.items.length;
     }
-    const context = this.context();
-    const additions = this.#newDraft(paths, context).items.filter((item) =>
-      !captured.items.some((existing) => sameDesktopPath(existing.path, item.path, context.platform)));
-    this.#commit({ ...captured, items: [...captured.items, ...additions] });
-    return additions.length;
+    return 0;
   }
 
-  restoreTask(spec: BatchJob, failures: unknown[] | null, failedCount: number, displayedSpec: BatchJob): boolean {
-    if (spec.items.length !== displayedSpec.items.length) return false;
-    const platform = this.context().platform;
-    let items = spec.items.map((item, index) => ({ ...item, displayPath: displayedSpec.items[index].path }));
-    if (failures !== null) {
-      if (failedCount < 1 || failures.length !== failedCount) return false;
-      const selected = new Set<number>();
-      for (const failure of failures) {
-        if (!failure || typeof failure !== "object" || !("archive" in failure)
-          || typeof failure.archive !== "string") return false;
-        const archive = failure.archive;
-        const matches = items.flatMap((item, index) =>
-          sameDesktopPath(item.displayPath, archive, platform) ? [index] : []);
-        // A path-only result cannot disambiguate repeated inputs with different destinations.
-        if (matches.length !== 1 || selected.has(matches[0])) return false;
-        selected.add(matches[0]);
-      }
-      items = items.filter((_, index) => selected.has(index));
+  restoreTask(spec: BatchJob, failures: readonly { archive: string }[] | null, failedCount: number, displayedSpec: BatchJob): boolean {
+    if (!spec.items.length || spec.items.length !== displayedSpec.items.length) return false;
+    let items = spec.items.map(({ path, dest, encoding, best_effort }, index) =>
+      ({ path, dest, encoding, best_effort, displayPath: displayedSpec.items[index].path }));
+    if (failures) {
+      if (!failedCount || failures.length !== failedCount || failures.some((f) => typeof f?.archive !== "string")) return false;
+      const { platform } = this.context();
+      const failed = new Set(failures.map(({ archive }) => desktopPathKey(archive, platform)));
+      const matched = new Set<string>();
+      items = items.filter(({ displayPath }) => {
+        const key = desktopPathKey(displayPath, platform);
+        if (!failed.has(key)) return false;
+        matched.add(key);
+        return true;
+      });
+      // A path-only report must match each failure to exactly one original input.
+      if (matched.size !== failedCount || items.length !== failedCount) return false;
     }
-    if (items.length === 0) return false;
-    this.#commit({ overwrite: spec.overwrite, symlinks: spec.symlinks, smart: spec.smart,
-      items: items.map((item) => ({ path: item.path, displayPath: item.displayPath, dest: item.dest,
-        encoding: item.encoding, best_effort: item.best_effort })) });
+    this.#commit({ overwrite: spec.overwrite, symlinks: spec.symlinks, smart: spec.smart, items });
     return true;
   }
 
@@ -100,32 +90,21 @@ export class BatchExtractDraft {
     this.#revision += 1;
   }
 
-  #edited(draft: BatchExtractDraftState, change: BatchExtractEdit): BatchExtractDraftState {
-    if (change.kind === "destination") {
-      return { ...draft, items: draft.items.map((item, index) =>
-        index === change.index ? { ...item, dest: change.value } : item) };
+  #withSources(paths?: readonly string[], draft: BatchExtractDraftState = {
+    overwrite: "ask", symlinks: "preserve", smart: true, items: [],
+  }): BatchExtractDraftState {
+    const { archive, platform, defaultDirectory, fallbackPaths } = this.context();
+    const archiveKey = archive && desktopPathKey(archive.source, platform);
+    const items = [...draft.items];
+    const seen = new Set(items.map(({ path }) => desktopPathKey(path, platform)));
+    for (const path of paths ?? fallbackPaths) {
+      const key = desktopPathKey(path, platform);
+      if (!path || seen.has(key)) continue;
+      seen.add(key);
+      const displayPath = archive?.source === path ? archive.path : path;
+      items.push({ path, displayPath, dest: defaultDirectory ?? desktopDirname(displayPath, platform),
+        encoding: key === archiveKey ? archive?.encoding_override ?? null : null, best_effort: false });
     }
-    if (change.kind === "remove") {
-      return { ...draft, items: draft.items.filter((_, index) => index !== change.index) };
-    }
-    return { ...draft, [change.kind]: change.value };
-  }
-
-  #newDraft(paths: readonly string[], context: BatchExtractContext): BatchExtractDraftState {
-    const sources = createSourcePaths(mergeCreateSources(
-      [], paths.map((path) => ({ path, kind: "unknown" })), context.platform,
-    ));
-    return {
-      overwrite: "ask", symlinks: "preserve", smart: true,
-      items: sources.map((path) => {
-        const displayPath = context.archive?.source === path ? context.archive.path : path;
-        return {
-          path, displayPath, dest: context.defaultDirectory ?? dirname(displayPath),
-          encoding: context.archive && sameDesktopPath(context.archive.source, path, context.platform)
-            ? context.archive.encoding_override ?? null : null,
-          best_effort: false,
-        };
-      }),
-    };
+    return { ...draft, items };
   }
 }

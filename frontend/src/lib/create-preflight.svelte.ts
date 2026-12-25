@@ -20,7 +20,7 @@ import {
 } from "./ipc";
 import { createFormats, type CreateFormatId, type CreateProfileId } from "./ui-model";
 import type { UiMode } from "./uiMode.svelte";
-import type { DialogModule, FilePicker } from "./native-dialog";
+import type { FilePicker, OutputDialogs } from "./native-dialog";
 
 type CompressJobSpec = Extract<JobSpec, { kind: "compress" }>;
 
@@ -106,10 +106,8 @@ export type CreatePreflightEffect =
   | { kind: "prepareSubmit" }
   | { kind: "queued"; pending: PendingCreateSubmission; plan: CreatePlanDto; jobId: number };
 
-export interface CreatePreflightServices {
-  getDialogModule: () => Promise<DialogModule>;
-  openNativeDialog: FilePicker<"open">;
-  saveNativeDialog: FilePicker<"save">;
+export interface CreatePreflightServices extends OutputDialogs {
+  choose: FilePicker<"open">;
   ensurePreflightListener: () => Promise<void>;
   nextRequestId: () => string;
   platform: () => DesktopPathPlatform;
@@ -162,7 +160,7 @@ export class CreatePreflightSession {
   ) {
     this.workflow = new ArchiveOutputWorkflow({
       kind: "create", ensureListener: services.ensurePreflightListener,
-      nextRequestId: services.nextRequestId, getDialogModule: services.getDialogModule,
+      nextRequestId: services.nextRequestId, getConfirm: services.getConfirm,
       tr: (key) => this.tr(key), notice: (message) => this.notice(message), tError: presentation.tError,
     });
     this.previewDestinationRequestId = import.meta.env.DEV && (seed?.destinationBytes ?? 0) > 0
@@ -262,9 +260,7 @@ export class CreatePreflightSession {
       ? this.tr("gui.create.opening_file_picker")
       : this.tr("gui.create.opening_folder_picker"));
     try {
-      const { open } = await this.services.getDialogModule();
-      if (!isCurrent()) return;
-      const selected = await this.services.openNativeDialog(`create.${kind}`, open, {
+      const selected = await this.services.choose(`create.${kind}`, {
         title: kind === "files"
           ? this.tr("gui.create.choose_files_to_archive")
           : this.tr("gui.create.choose_folder_to_archive"),
@@ -283,7 +279,7 @@ export class CreatePreflightSession {
         kind: "sourcesPicked", paths, sourceKind: kind === "files" ? "file" : "folder",
       }, () => this.sameContext(request) && this.generation === generation);
     } catch {
-      if (isCurrent()) this.notice(this.tr("gui.create.requires_desktop_dialog"));
+      if (isCurrent()) this.notice(this.tr("gui.dialog.unavailable"));
     } finally {
       if (this.picker === request) this.picker = null;
     }
@@ -346,8 +342,6 @@ export class CreatePreflightSession {
     source: "dialog" | "drop",
     isCurrent: () => boolean,
   ): Promise<ResolvedCreateDestination | null> {
-    const { confirm, save } = await this.services.getDialogModule();
-    if (!isCurrent()) return null;
     const extensions = draft.outputExtension === "swm" || draft.sfxEnabled
       ? [draft.outputExtension]
       : createFormats[draft.format].extensions;
@@ -360,7 +354,7 @@ export class CreatePreflightSession {
       filterName = this.tr(`gui.create.format.${draft.format}.filter`);
     }
     const platform = this.services.platform();
-    const selected = await this.services.saveNativeDialog("create.save-archive", save, {
+    const selected = await this.services.savePath("create.save-archive", {
       title: source === "drop"
         ? this.tr("gui.create.save_dropped_items_as_archive")
         : this.tr("gui.create.save_archive_as"),
@@ -376,7 +370,7 @@ export class CreatePreflightSession {
     this.data.destination = path;
     const authorization = await authorizeArchiveOutput({
       path, inspect: () => this.workflow.inspect(path, draft.splitSize !== null, draft.sfxTarget, isCurrent),
-      isCurrent, confirm: async () => confirm, tr: (key) => this.tr(key), message: "gui.create.replace_existing",
+      isCurrent, confirm: this.services.getConfirm, tr: (key) => this.tr(key), message: "gui.create.replace_existing",
     });
     return authorization ? { path, ...authorization, confirmLateConflict: true } : null;
   }
@@ -457,11 +451,9 @@ export class CreatePreflightSession {
           await this.presentation.emit({ kind: "focus", target: "primary" }, isCurrent);
           return;
         }
-        const message = error instanceof DestinationInspectionError
-          ? error.detail
-            ? this.presentation.tError(error.detail)
-            : this.tr("gui.create.destination_recheck_failed")
-          : this.tr("gui.create.save_dialog_requires_desktop_dialog");
+        const message = error instanceof DestinationInspectionError && error.detail
+          ? this.presentation.tError(error.detail)
+          : this.tr(this.data.destination ? "gui.create.destination_recheck_failed" : "gui.dialog.unavailable");
         this.finishIssue("destination", message);
         return;
       }

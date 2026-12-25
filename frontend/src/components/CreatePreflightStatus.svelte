@@ -1,7 +1,6 @@
 <script lang="ts">
   import Icon from "./Icon.svelte";
-
-  type StepState = "pending" | "active" | "ready" | "blocked" | "cancelled";
+  import type { outputPreflight, StepState } from "../lib/archive-output-presentation";
 
   let {
     variant,
@@ -15,24 +14,10 @@
     issue,
     steps,
     onAction,
-  }: {
+  }: ReturnType<typeof outputPreflight> & {
     variant: "modern" | "classic";
-    phase: string;
-    ariaLabel: string;
-    heading: string;
-    statusLabel: string;
     lockMessage: string;
     actionLabel: string;
-    actionPending: boolean;
-    issue: string;
-    steps: Array<{
-      id: string;
-      label: string;
-      summary: string;
-      detail: string;
-      state: StepState;
-      stateLabel: string;
-    }>;
     onAction: () => void;
   } = $props();
 

@@ -1,8 +1,11 @@
 import { deferred } from "../../tests/async.mjs";
+import { evaluateFunctions, readSvelteScript } from "../../tests/source.mjs";
 import { jobResult } from "../../tests/job-results.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
-import { withTestServer } from "../../tests/runtime.mjs";
+import { englishTranslate, withTestServer } from "../../tests/runtime.mjs";
+
+const source = readSvelteScript(new URL("../App.svelte", import.meta.url), "App.ts");
 
 function archiveInfo(extension = "zip") {
   const path = `/archives/A.${extension}`;
@@ -19,11 +22,14 @@ async function withSession(run) {
       tasks: [], selection: null, platform: "macos", level: 2, profile: "balanced" };
     const notices = [], submitted = [], native = [];
     const dialogs = { open: async () => null, save: async () => null, confirm: async () => true };
+    const { getConfirm, choosePaths, savePath } = evaluateFunctions(source, ["getConfirm", "choosePaths", "savePath"], {
+      getDialogModule: () => services.dialogs(),
+      filePanel: (purpose, show, options) => { native.push({ purpose, ...options }); return show(options); },
+    });
     const services = {
       read: () => state,
       dialogs: async () => dialogs,
-      openDialog: (purpose, open, options) => { native.push({ purpose, ...options }); return open(options); },
-      saveDialog: (purpose, save, options) => { native.push({ purpose, ...options }); return save(options); },
+      getConfirm, choose: choosePaths, savePath,
       submit: async (spec) => { submitted.push(structuredClone(spec)); return submitted.length; },
       blocked: () => false, focusBlockingTask: () => false,
       notice: (message) => notices.push(message),
@@ -175,6 +181,7 @@ test("current pickers retain feedback and old cleanup cannot release a newer pic
         const count = notices.length;
         await (kind === "archive" ? session.chooseArchive() : session.choosePar2());
         assert.equal(notices.length, count + 2);
+        if (result === "failure") assert.equal(notices.at(-1), englishTranslate("gui.dialog.unavailable"));
         assert.equal(session.sourcePath(), result === "selected" && kind === "archive" ? "/selected/B.zip" : "/previous/A.zip");
         assert.equal(session.sidecarPath(), result === "selected" && kind === "par2" ? "/selected/B.zip" : "/previous/A.par2");
       }
@@ -330,7 +337,15 @@ test("old recovery output cleanup cannot release a new request and current failu
     await session.submitOutput("repair_zip");
     assert.equal(session.preparation, null);
     assert.equal(submitted.length, 0);
-    assert.match(notices.at(-1), /Check the save location and try again/);
+    assert.equal(notices.at(-1), englishTranslate("gui.dialog.unavailable"));
+    services.dialogs = async () => dialogs;
+    dialogs.save = async () => { throw new Error("save dialog unavailable"); };
+    await session.submitOutput("repair_zip");
+    assert.equal(notices.at(-1), englishTranslate("gui.dialog.unavailable"));
+    dialogs.save = async () => "/output/fixed.zip";
+    services.submit = async () => { throw new Error("submission failed after choosing a destination"); };
+    await session.submitOutput("repair_zip");
+    assert.equal(notices.at(-1), englishTranslate("gui.recovery.output_preparation_failed"));
   });
 });
 

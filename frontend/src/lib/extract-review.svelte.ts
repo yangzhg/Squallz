@@ -1,10 +1,11 @@
 import { BatchExtractDraft, type BatchExtractEdit } from "./batch-extract.svelte";
-import { reviewNestedExtract, nestedExtractJob, type NestedExtractDraft } from "./nested-extract";
+import { nestedExtractJob, type NestedExtractDraft } from "./nested-extract";
 import { readBatchExtractResult } from "./batch-extract-result";
 import type { ExtractWorkspacePort } from "./extract-workspace.svelte";
 import { isErrorDto, type JobSpec } from "./ipc";
 import { tFallback as tr, tError } from "./i18n.svelte";
-import { basename, dirname } from "./format";
+import { basename } from "./format";
+import { desktopDirname } from "./desktop-path";
 import { recordOperation } from "./history.svelte";
 import type { TaskDialogModel } from "./task-model";
 
@@ -13,7 +14,7 @@ type ReviewKind = "batch" | "nested";
 /** Batch and inner-archive review share native selection/submission ownership, not job schemas. */
 export class ExtractReviewSession {
   readonly batch: BatchExtractDraft;
-  #nested = $state<NestedExtractDraft | null>(null);
+  #nested = $state.raw<NestedExtractDraft | null>(null);
   #picker = $state.raw<{ kind: ReviewKind } | null>(null);
   #submitting = $state({ batch: false, nested: false });
   #generation = 0;
@@ -45,28 +46,20 @@ export class ExtractReviewSession {
   editNested(change: Partial<Pick<NestedExtractDraft, "dest" | "smart" | "overwrite" | "symlinks" | "best_effort">>): void {
     if (this.#disposed || !this.#nested || this.locked("nested")) return;
     this.#nested = { ...this.#nested, ...change };
-    this.#generation += 1;
   }
   adoptNested(draft: NestedExtractDraft): boolean {
     if (!this.canAdopt("nested")) return false;
     this.#nested = { ...draft };
-    this.#generation += 1;
     return true;
   }
   prepareNested(outerSource: string, outerDisplayPath: string, entryPath: string): NestedExtractDraft {
-    const { archive, defaultDirectory } = this.port.read();
-    return reviewNestedExtract({
-      kind: "extract_nested",
-      outer_path: outerSource,
-      entry_path: entryPath,
-      dest: defaultDirectory ?? dirname(outerDisplayPath),
-      overwrite: "ask",
-      symlinks: "preserve",
-      smart: true,
+    const { archive, defaultDirectory, platform } = this.port.read();
+    return {
+      kind: "extract_nested", outer_path: outerSource, outerDisplayPath, entry_path: entryPath,
+      dest: defaultDirectory ?? desktopDirname(outerDisplayPath, platform),
+      overwrite: "ask", symlinks: "preserve", smart: true, best_effort: false,
       encoding: archive?.source === outerSource ? archive.encoding_override ?? null : null,
-      password: null,
-      best_effort: false,
-    }, outerDisplayPath);
+    };
   }
   adoptBatch(task: TaskDialogModel, displayedSpec: JobSpec): boolean {
     if (task.spec.kind !== "batch_extract" || !this.canAdopt("batch")) return false;
@@ -93,11 +86,10 @@ export class ExtractReviewSession {
     const batch = kind === "batch" ? this.batch.state : null;
     const nested = this.#nested;
     if (kind === "nested" ? !nested : index !== null && !batch?.items[index]) return;
-    const generation = this.#generation;
     const revision = this.batch.revision;
     const request = { kind };
     this.#picker = request;
-    const isCurrent = () => this.#picker === request && generation === this.#generation
+    const isCurrent = () => this.#picker === request
       && (kind === "nested" || revision === this.batch.revision) && this.port.read().screen === screen;
     const sources = kind === "batch" && index === null;
     try {
@@ -108,14 +100,14 @@ export class ExtractReviewSession {
         defaultPath: kind === "nested" ? nested?.dest : index === null ? undefined : batch?.items[index]?.dest,
       }, isCurrent);
       if (!isCurrent()) return;
-      const paths = Array.isArray(selected) ? selected : selected ? [selected] : [];
-      if (kind === "nested" && paths[0] && nested) {
-        this.#nested = { ...nested, dest: paths[0] };
-        this.#generation += 1;
-      } else if (batch && selected) {
+      const paths = Array.isArray(selected) ? selected.filter(Boolean) : selected ? [selected] : [];
+      if (batch && selected) {
         const added = this.batch.acceptSelection(paths, index, batch);
-        if (sources && added === 0) this.port.notice(tr("gui.batch.already_added"));
-      } else {
+        if (sources && paths.length && !added) this.port.notice(tr("gui.batch.already_added"));
+      } else if (nested && paths.length) {
+        this.#nested = { ...nested, dest: paths[0] };
+      }
+      if (!paths.length) {
         this.port.notice(kind === "batch"
           ? tr("gui.batch.selection_cancelled")
           : tr("gui.nested_extract.selection_cancelled"));
@@ -131,9 +123,8 @@ export class ExtractReviewSession {
 
   async start(kind: ReviewKind): Promise<boolean> {
     if (this.#disposed || this.locked(kind)) return false;
-    const nested = this.#nested;
-    if (kind === "nested" && !nested) return false;
-    const spec = kind === "nested" && nested ? nestedExtractJob(nested) : this.batch.snapshotRun();
+    const spec = kind === "batch" ? this.batch.snapshotRun() : this.#nested && nestedExtractJob(this.#nested);
+    if (!spec) return false;
     const items = spec.kind === "batch_extract" ? spec.items : [spec];
     if (items.length === 0) {
       this.port.notice(tr("gui.batch.open_archives_before_start"));

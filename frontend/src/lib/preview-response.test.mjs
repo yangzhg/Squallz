@@ -62,6 +62,7 @@ async function withNestedOpen(run, { systemOpen = false } = {}) {
     const cancelledPreviews = [];
     ipc.closeArchive = async (id) => { closed.push(id); };
     ipc.cancelArchiveOpen = async () => {};
+    ipc.filePanelReady = async () => true;
     ipc.cancelEntryPreview = async (id) => { cancelledPreviews.push(id); };
     ipc.cancelArchiveSearch = async () => {};
     ipc.releasePreviewSession = async () => true;
@@ -77,14 +78,14 @@ async function withNestedOpen(run, { systemOpen = false } = {}) {
     const { RecoverySession } = await server.ssrLoadModule("/src/lib/recovery-session.svelte.ts");
     const systemOpenHelpers = systemOpen ? await server.ssrLoadModule("/src/lib/preview-presentation.ts") : {};
     const names = ["clearNotice", "cancelTaskReview", "nestedArchiveAction", "extractNestedPreviewArchive", "retryEntryPreview", "runPreviewWithPassword", "clearEntryPreviewState", "entryPreviewForPath", "hasPreparedPreviewForPath", "selectOnlyEntry", "selectEntry", "toggleEntrySelection", "activateEntry", "submitPasswordRequest", "cancelPasswordRequest", "dismissArchivePasswordRequest", "dismissArchivePicker", "setScreen", "openArchivePath", "openRecoverySet", "passwordPromptDetail", "submitPreviewEntry",
-      "openRecoveryConfiguration", "saveNativeDialog", "openNativeDialog", "filePanel", "withNativeDialog", "openExtractWorkspace", "selectedJobPaths", "previewFailureMessage"];
+      "openRecoveryConfiguration", "savePath", "choosePaths", "getConfirm", "filePanel", "prepareFilePanel", "withNativeDialog", "openExtractWorkspace", "selectedJobPaths", "previewFailureMessage"];
     if (systemOpen) names.push("openEntryPreview", "repairFilenameEncoding", "setMode");
     const declarations = selectFunctions(source, names).map((node) => node.getText(source));
     const notices = [];
     const operations = [];
     const context = {
       ...systemOpenHelpers, ipc, isErrorDto, adoptOpenedArchive: archive.adoptOpenedArchive,
-      appNotice: null, noticeTimer: null, clearTimeout, nativeDialogCount: 0,
+      appNotice: null, nativeDialogCount: 0,
       taskReviewRequestGeneration: 0, nestedExtractDraftGeneration: 0,
       syncUrl: () => {}, tick: async () => {},
       document: { documentElement: {}, body: {}, querySelectorAll: () => [] },
@@ -100,10 +101,6 @@ async function withNestedOpen(run, { systemOpen = false } = {}) {
       preventCreateSubmissionNavigation: () => false, preventConvertSubmissionNavigation: () => false,
       focusBlockingTaskIfAny: () => false,
       platformKind: () => "macos",
-      require(name) {
-        assert.equal(name, "@tauri-apps/api/window");
-        return { getCurrentWindow: () => ({ show: async () => {} }) };
-      },
       focusExtractReview: () => { context.extractFocused = true; },
       previewSession: new PreviewSession(), screen: "browse",
       jobPasswordPrompt: null, jobConflictPrompt: null, archivePasswordPrompt: null,
@@ -159,9 +156,7 @@ async function withNestedOpen(run, { systemOpen = false } = {}) {
         archive: archive.archive(), tasks: context.jobRows, selection: null, platform: "macos",
         level: context.compressionLevel, profile: context.activeCreateProfile,
       }),
-      dialogs: () => context.getDialogModule(),
-      openDialog: (...args) => app.openNativeDialog(...args),
-      saveDialog: (...args) => app.saveNativeDialog(...args),
+      getConfirm: app.getConfirm, choose: app.choosePaths, savePath: app.savePath,
       submit: (spec) => context.submitJob(spec), blocked: () => false, focusBlockingTask: () => false,
       notice: context.showNotice, extension: context.archiveExtensionMatch, stem: context.archiveStemName,
       extractDestination: (path) => path.replace(/\.[^.]+$/, ""),

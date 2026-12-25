@@ -47,7 +47,7 @@ const source = readSvelteScript(new URL("../App.svelte", import.meta.url), "App.
 
 function harness() {
   const names = ["cancelTaskReview", "reviewTask", "reviewExtractTask", "reviewConvertTask", "reviewArchiveTask", "restoreExtractTaskDraft", "finishOpenedArchive",
-    "openArchivePath", "openArchiveFromDialog", "dismissArchivePicker", "openExtractWorkspace",
+    "openArchivePath", "openArchiveFromDialog", "choosePaths", "dismissArchivePicker", "openExtractWorkspace",
     "cancelPasswordRequest", "submitPasswordRequest", "dismissArchivePasswordRequest",
     "isCurrentTaskPasswordPrompt", "submitTaskPasswordRequest", "cancelTaskPasswordRequest", "passwordWorkspaceSurface",
     "passwordPromptName", "passwordPromptDetail", "passwordSessionDetail", "passwordFailureDetail", "taskPasswordQuestion",
@@ -60,7 +60,7 @@ function harness() {
     archivePickerRequest: null,
     dismissArchiveAddPreparation() {}, tools: { leave() {} },
     getDialogModule: async () => ({ open: async () => null }),
-    openNativeDialog: async (_kind, open, options) => open(options), platformKind: () => "macos",
+    filePanel: async (_kind, open, options) => open(options), platformKind: () => "macos",
     taskReviewRequestGeneration: 0, nestedExtractDraftGeneration: 0, nestedExtractReviewFocusPending: false,
     archiveUpdateReviewFocusPending: false,
     archiveUpdateReview: { cancelSourceChoice() {} },
@@ -264,7 +264,7 @@ test("a superseded archive picker cannot replace a newer open or its feedback", 
     const run = harness();
     const picker = deferred();
     const started = deferred();
-    run.context.openNativeDialog = () => { started.resolve(); return picker.promise; };
+    run.context.filePanel = () => { started.resolve(); return picker.promise; };
     const choosing = run.openArchiveFromDialog();
     await started.promise;
     const opened = deferred();
@@ -294,7 +294,7 @@ test("navigation abandons a waiting picker even after returning to its original 
     const started = deferred();
     let dialogs = 0;
     if (phase === "loading") run.context.getDialogModule = () => { started.resolve(); return pending.promise; };
-    run.context.openNativeDialog = () => { dialogs += 1; started.resolve(); return pending.promise; };
+    run.context.filePanel = () => { dialogs += 1; started.resolve(); return pending.promise; };
     const choosing = run.openArchiveFromDialog();
     await started.promise;
     run.setScreen("settingsGeneral");
@@ -313,7 +313,7 @@ test("navigation abandons a waiting picker even after returning to its original 
 test("a current archive picker preserves selection, cancellation, and failure feedback", async () => {
   for (const outcome of ["selected", "cancelled", "failed"]) {
     const run = harness();
-    run.context.openNativeDialog = async (_kind, _open, options) => {
+    run.context.filePanel = async (_kind, _open, options) => {
       assert.equal(options.multiple, false);
       assert.equal(options.filters, undefined, "macOS still accepts arbitrary numbered volumes");
       if (outcome === "failed") throw new Error("dialog unavailable");
@@ -323,7 +323,8 @@ test("a current archive picker preserves selection, cancellation, and failure fe
     assert.equal(run.context.archiveOpenStatus, "idle");
     assert.equal(run.context.archivePickerRequest, null);
     if (outcome === "selected") assert.equal(run.context.currentArchive.path, "/chosen.zip");
-    else assert.match(run.calls.at(-1)[1], outcome === "cancelled" ? /cancelled/ : /desktop file dialog/);
+    else assert.equal(run.calls.at(-1)[1], englishTranslate(outcome === "cancelled"
+      ? "gui.archive.open_cancelled" : "gui.dialog.unavailable"));
   }
 });
 
@@ -332,7 +333,7 @@ test("Extract from an empty workspace opens a review without writing files or re
     const run = harness();
     const { context, calls } = run;
     context.currentArchive = null;
-    context.openNativeDialog = async (_kind, _open, options) => {
+    context.filePanel = async (_kind, _open, options) => {
       assert.equal(options.title, "Choose an archive to extract");
       return outcome === "cancelled" ? null : "/chosen.zip";
     };
@@ -350,7 +351,7 @@ test("Extract from an empty workspace opens a review without writing files or re
     await run.openArchiveFromDialog("extract");
     if (outcome === "locked") {
       assert.equal(context.screen, "password");
-      context.openNativeDialog = async () => null;
+      context.filePanel = async () => null;
       await run.openArchiveFromDialog("archiveInfo");
       assert.equal(context.archivePasswordPrompt.path, "/chosen.zip");
       assert.equal(context.pendingArchiveTaskReview.path, "/chosen.zip");
@@ -375,7 +376,7 @@ test("archive information opens on the chosen source, and cancellation leaves th
   run.context.screen = "convert";
   await run.openArchiveFromDialog("archiveInfo");
   assert.equal(run.context.screen, "convert");
-  run.context.openNativeDialog = async () => "/details.zip";
+  run.context.filePanel = async () => "/details.zip";
   await run.openArchiveFromDialog("archiveInfo");
   assert.equal(run.context.currentArchive.path, "/details.zip");
   assert.equal(run.context.screen, "archiveInfo");
@@ -387,7 +388,7 @@ test("choosing a source from conversion keeps the converter only after a success
     const run = harness();
     run.context.currentArchive = null;
     run.context.screen = "convert";
-    run.context.openNativeDialog = async () => {
+    run.context.filePanel = async () => {
       if (outcome === "failed") throw new Error("dialog unavailable");
       return outcome === "cancelled" ? null : "/chosen.zip";
     };
@@ -409,7 +410,7 @@ test("conversion source selection resumes after password success and drops the c
     const run = harness();
     run.context.currentArchive = null;
     run.context.screen = "convert";
-    run.context.openNativeDialog = async () => "/locked.zip";
+    run.context.filePanel = async () => "/locked.zip";
     run.context.openArchiveStore = async () => {
       run.context.archivePasswordPrompt = { path: "/locked.zip", encoding: null, wrong: false };
       return false;
@@ -504,7 +505,7 @@ test("extract destination can be reselected and stale choosers cannot change or 
   const startChooser = (run, call = () => run.context.extraction.chooseDestination()) => {
     const result = deferred();
     const started = deferred();
-    run.context.openNativeDialog = async (kind, _open, options) => {
+    run.context.filePanel = async (kind, _open, options) => {
       assert.equal(kind, "extract.destination");
       started.resolve(options);
       return result.promise;
@@ -514,7 +515,7 @@ test("extract destination can be reselected and stale choosers cannot change or 
   const run = fresh();
   const options = [];
   let selected = "/folder/A";
-  run.context.openNativeDialog = async (_kind, _open, value) => { options.push(value); return selected; };
+  run.context.filePanel = async (_kind, _open, value) => { options.push(value); return selected; };
   await run.context.extraction.selectDestination("choose");
   assert.equal(run.context.extraction.state.customDest, "/folder/A");
   selected = "/folder/B";
@@ -531,17 +532,20 @@ test("extract destination can be reselected and stale choosers cannot change or 
   assert.equal(run.context.extraction.state.customDest, "/folder/B");
   assert.equal(run.context.extraction.options.state.smartBaseOverride, "/folder/B");
   assert.match(run.calls.at(-1)[1], /cancelled.*kept/i);
-  run.context.openNativeDialog = async () => { throw new Error("unavailable"); };
+  run.context.filePanel = async () => { throw new Error("unavailable"); };
   assert.equal(await run.context.extraction.chooseDestination(), false);
   assert.equal(run.context.extraction.state.customDest, "/folder/B");
-  assert.match(run.calls.at(-1)[1], /desktop service/i);
+  assert.equal(run.calls.at(-1)[1], englishTranslate("gui.dialog.unavailable"));
   assert.equal(run.context.extraction.choosing, false);
+  run.context.filePanel = async () => "/folder/C";
+  assert.equal(await run.context.extraction.chooseDestination(), true);
+  assert.equal(run.context.extraction.state.customDest, "/folder/C");
 
   const loading = fresh();
   const module = deferred();
   let nativeOpens = 0;
   loading.context.getDialogModule = () => module.promise;
-  loading.context.openNativeDialog = async () => { nativeOpens++; return "/late/module"; };
+  loading.context.filePanel = async () => { nativeOpens++; return "/late/module"; };
   const waitingForModule = loading.context.extraction.chooseDestination();
   assert.equal(loading.context.extraction.choosing, true);
   loading.setScreen("browse");

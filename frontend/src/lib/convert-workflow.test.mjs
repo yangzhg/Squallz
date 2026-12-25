@@ -162,11 +162,8 @@ test("convert lazy sessions isolate roots and preserve only non-sensitive drafts
       tError: () => "translated error",
       showNotice: (message) => notices.push(message),
       ensurePreflightListener: async () => {},
-      getDialogModule: async () => ({
-        confirm: async () => confirmResult,
-        save: async () => "/dest/photos.7z",
-      }),
-      saveNativeDialog: async () => {
+      getConfirm: async () => async () => confirmResult,
+      savePath: async () => {
         saveCalls += 1;
         return "/dest/photos.7z";
       },
@@ -535,11 +532,8 @@ test("disposed convert sessions ignore late submission failures", async () => {
       tError: () => "translated error",
       showNotice: (message) => notices.push(message),
       ensurePreflightListener: async () => {},
-      getDialogModule: async () => ({
-        confirm: async () => true,
-        save: async () => "/dest/stale.7z",
-      }),
-      saveNativeDialog: async () => "/dest/stale.7z",
+      getConfirm: async () => async () => true,
+      savePath: async () => "/dest/stale.7z",
       submitJob: async () => {
         submitStarted = true;
         return submitPending;

@@ -1,6 +1,7 @@
 import { DestinationInspectionError, destinationInspectionCancelled, authorizeArchiveOutput } from "./archive-output-authorization";
 import { outputProtectionControls } from "./output-options-presentation";
 import { tick } from "svelte";
+import { interpolate } from "./i18n.svelte";
 import type { ConvertWorkspaceSurface } from "../components/ConvertWorkspace.svelte";
 import { OutputOptionsDraft, clampCustomLevel, type OutputOptionEdit, type OutputOptionIssue } from "./output-options-draft.svelte";
 import { convertTaskTargetFormat, ensureConvertOutputExtension, sourceMatchesConvertTarget, suggestedConvertTargetFormat } from "./convert-format";
@@ -61,7 +62,7 @@ export class ConvertSession implements ConvertRouteHandle {
   private advancedOpen = $state(false);
   private readonly workflow = new ArchiveOutputWorkflow<PendingConvertSubmission>({
     kind: "convert", ensureListener: () => this.bridge.ensurePreflightListener(), nextRequestId,
-    getDialogModule: () => this.bridge.getDialogModule(), tr: (key) => this.tr(key),
+    getConfirm: () => this.bridge.getConfirm(), tr: (key) => this.tr(key),
     notice: (message) => this.bridge.showNotice(message), tError: (error) => this.bridge.tError(error),
   });
 
@@ -160,18 +161,10 @@ export class ConvertSession implements ConvertRouteHandle {
     if (this.data.destination) return this.data.destination;
     const destination = this.defaultDestination();
     if (this.output.splitSize === null) return destination;
-    if (this.draft.splitMode === "native") {
-      return this.draft.format === "wim"
-        ? this.tr(
-            "gui.convert.native_split_wim_destination_preview",
-          ).replace("{destination}", destination)
-        : this.tr(
-            "gui.convert.native_split_destination_preview",
-          ).replace("{destination}", destination);
-    }
-    return this.tr(
-      "gui.convert.split_destination_preview",
-    ).replaceAll("{destination}", destination);
+    const key = this.draft.splitMode !== "native" ? "gui.convert.split_destination_preview"
+      : this.draft.format === "wim" ? "gui.convert.native_split_wim_destination_preview"
+        : "gui.convert.native_split_destination_preview";
+    return interpolate(this.tr(key), { destination });
   }
 
   private volumePreview(): string {
@@ -334,9 +327,7 @@ export class ConvertSession implements ConvertRouteHandle {
     const sourceTitle = archive.name;
     const isCurrent = this.workflow.begin();
     try {
-      const { confirm, save } = await this.bridge.getDialogModule();
-      if (!isCurrent()) return;
-      const selected = await this.bridge.saveNativeDialog("convert.save-archive", save, {
+      const selected = await this.bridge.savePath("convert.save-archive", {
         title: this.tr("gui.convert.save_as"),
         defaultPath: defaultDest,
         filters: [{
@@ -368,7 +359,7 @@ export class ConvertSession implements ConvertRouteHandle {
       }
       const authorization = await authorizeArchiveOutput({
         path: dest, inspect: () => this.workflow.inspect(dest, splitSize !== null, null, isCurrent),
-        isCurrent, confirm: async () => confirm, tr: (key) => this.tr(key),
+        isCurrent, confirm: this.bridge.getConfirm, tr: (key) => this.tr(key),
         message: splitSize === null ? "gui.output.replace_existing" : "gui.output.replace_existing_split",
       });
       if (!isCurrent()) return;
@@ -436,7 +427,7 @@ export class ConvertSession implements ConvertRouteHandle {
       } else {
         this.finishWithIssue(
           "destination",
-          this.tr("gui.convert.requires_desktop_service"),
+          this.tr(this.data.destination ? "gui.convert.requires_desktop_service" : "gui.dialog.unavailable"),
         );
       }
     }
@@ -585,7 +576,6 @@ export class ConvertSession implements ConvertRouteHandle {
       targetLabel: createFormats[this.draft.format].label,
       profileLabel: this.profileLabel(),
       methodLabel: this.methodLabel(),
-      destination: this.destinationPreview(),
     };
   }
 
@@ -638,7 +628,7 @@ export class ConvertSession implements ConvertRouteHandle {
         format: this.archive()?.format.toUpperCase() ?? "-",
         summary: this.sourceSummary(),
       },
-      destination: { path: this.destinationPreview() },
+      destination: this.destinationPreview(),
       formats: createFormatIds.map((format) => ({
         id: format,
         label: createFormats[format].label,

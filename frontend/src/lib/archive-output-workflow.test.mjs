@@ -7,6 +7,7 @@ const server = await createTestServer();
 test.after(() => server.close());
 const { ArchiveOutputWorkflow } = await server.ssrLoadModule("/src/lib/archive-output-workflow.svelte.ts");
 const { destinationInspectionCancelled } = await server.ssrLoadModule("/src/lib/archive-output-authorization.ts");
+const { outputPreflight } = await server.ssrLoadModule("/src/lib/archive-output-presentation.ts");
 const { ipc } = await server.ssrLoadModule("/src/lib/ipc.ts");
 const original = { ...ipc };
 test.afterEach(() => Object.assign(ipc, original));
@@ -16,7 +17,7 @@ function workflowFor(kind, extra = {}) {
   return new ArchiveOutputWorkflow({
     kind, ensureListener: async () => {}, nextRequestId: () => `${kind}-${++request}`,
     tr: englishTranslate, notice() {}, tError: (error) => error.key,
-    getDialogModule: async () => ({ confirm: async () => true }), ...extra,
+    getConfirm: async () => async () => true, ...extra,
   });
 }
 
@@ -29,6 +30,26 @@ async function waitFor(predicate) {
 }
 
 for (const kind of ["create", "convert"]) {
+  test(`${kind} distinguishes workspace failure, cancellation and an active destination recheck`, () => {
+    const workflow = workflowFor(kind);
+    const check = (patch) => outputPreflight({ kind, data: { ...workflow.state, ...patch } }, englishTranslate);
+    const workspaceDisk = { ok: true, available_bytes: 4096 };
+    const systemTempDisk = { ok: false, available_bytes: 32 };
+    const blocked = check({ phase: "blocked", workspaceDisk, systemTempDisk, issueStage: "temp" });
+    assert.equal(blocked.steps[1].state, "blocked");
+    assert.equal(blocked.steps[2].state, "pending");
+    const cancelled = check({ phase: "cancelled", issueStage: "source" });
+    assert.equal(cancelled.steps[0].state, "cancelled");
+    assert.match(cancelled.steps[0].summary, /Cancelled/);
+    const active = check({ phase: "submitting", requestKind: "destination", current: "report$&.zip",
+      workspaceDisk, systemTempDisk: { ...systemTempDisk, ok: true }, destinationDisk: workspaceDisk });
+    assert.equal(active.steps[1].state, "ready");
+    assert.match(active.steps[1].summary, /destination 4.0 KB.*temporary 32 B/);
+    assert.equal(active.steps[2].state, "active");
+    assert.equal(active.steps[2].detail, "Current · report$&.zip");
+    assert.doesNotMatch(active.steps[2].summary, /Destination OK/);
+  });
+
   test(`${kind} cannot start backend inspection after its listener outlives the owner`, async () => {
     const listener = deferred();
     const workflow = workflowFor(kind, { ensureListener: () => listener.promise });

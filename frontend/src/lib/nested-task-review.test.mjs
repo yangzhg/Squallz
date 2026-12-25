@@ -26,7 +26,7 @@ function harness() {
     tr: englishTranslate, showNotice: (message) => calls.push(["notice", message]),
     submitJob: async (job) => { calls.push(["submit", plain(job)]); return 99; },
     document: { getElementById: (id) => ({ focus: () => calls.push(["focus-field", id]) }) },
-    getDialogModule: async () => ({ open: async () => null }), openNativeDialog: async (_key, open, options) => open(options),
+    getDialogModule: async () => ({ open: async () => null }), filePanel: async (_key, open, options) => open(options),
   };
   context.settingsSession = new SettingsSession({ platform: () => "macos", tr: context.tr, emit() {} });
   context.settingsSession.applySnapshot(settingsDto(), context.settingsSession.captureGenerations());
@@ -145,13 +145,13 @@ test("navigation invalidates an inner destination chooser before opening and pre
       let opened = 0;
       run.context.getDialogModule = phase === "loading" ? () => { started(); return oldResult; }
         : async () => ({open:async()=>null});
-      run.context.openNativeDialog = () => { opened++; started(); return oldResult; };
+      run.context.filePanel = () => { opened++; started(); return oldResult; };
       const oldChoice = run.session.choose("nested"); await ready;
       run.navigate("settingsGeneral"); run.navigate("nestedExtract");
       assert.equal(run.session.locked("nested"), false);
       let completeNew;
       run.context.getDialogModule = async () => ({open:async()=>null});
-      run.context.openNativeDialog = () => { opened++; return new Promise(resolve => { completeNew = resolve; }); };
+      run.context.filePanel = () => { opened++; return new Promise(resolve => { completeNew = resolve; }); };
       const newChoice = run.session.choose("nested");
       await new Promise(resolve => setImmediate(resolve));
       const noticeCount = run.calls.filter(([kind]) => kind === "notice").length;
@@ -184,6 +184,7 @@ test("shared review layout presents the inner source, outer encoding and real op
       assert.ok(body.includes(tFallback("gui.nested_extract.outer_encoding").replace("{encoding}", "gbk")));
       assert.ok(body.includes(tFallback("gui.nested_extract.execution_hint")));
       assert.ok(body.includes(tFallback("gui.batch.direct_destination_hint")));
+      assert.ok(body.includes(tFallback("gui.extract.final_destination")));
       assert.ok(body.includes(tFallback("gui.extract.conflict_policy")));
       assert.ok(body.includes(tFallback("gui.extract.symlink_policy")));
       assert.doesNotMatch(body, /old-secret|squallz-archive:|gui\.nested_extract\.|batch-remove-0/);
@@ -193,6 +194,7 @@ test("shared review layout presents the inner source, outer encoding and real op
   run.session.editNested({ smart: true, dest: "" });
   const invalid = render(ToolsWorkspace, { props: { surface: run.surface("modern") } }).body;
   assert.ok(invalid.includes(tFallback("gui.extract.smart_tip")));
+  assert.ok(invalid.includes(tFallback("gui.extract.smart_base")));
   assert.ok(invalid.includes('aria-describedby="batch-error-0"'));
   assert.ok(invalid.includes(tFallback("gui.nested_extract.destination_required")));
   const empty = harness();

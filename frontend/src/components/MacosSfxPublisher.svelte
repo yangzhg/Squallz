@@ -82,11 +82,7 @@
     try {
       selected = previewSkipSave ? suggested : await chooseOutput(suggested);
     } catch {
-      onNotice(
-        tr(
-          "gui.sfx_publish.save_dialog_failed",
-        ),
-      );
+      onNotice(tr("gui.dialog.unavailable"));
       onClose();
       return null;
     }
