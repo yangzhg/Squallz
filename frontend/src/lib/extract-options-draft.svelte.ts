@@ -12,7 +12,7 @@ export type ExtractTaskDraft = Pick<ExtractJob,
 type ArchiveSource = Readonly<{ id: number; source: string; path: string; encoding_override?: string | null }>;
 type ArchiveIdentity = Readonly<Pick<ArchiveSource, "id" | "source">>;
 type DestinationPaths = Readonly<{ archiveFolder: string; archiveParent: string; defaultDirectory: string | null }>;
-type ExtractPolicyChange =
+export type ExtractPolicyChange =
   | { kind: "overwrite"; value: ExtractOverwriteMode }
   | { kind: "symlinks"; value: ExtractSymlinkMode };
 type ExtractOptionsState = {
@@ -92,8 +92,8 @@ export class ExtractOptionsDraft {
   }
 
   selectPolicy(change: ExtractPolicyChange): void {
-    this.#restorePolicies(change.kind === "overwrite" ? change.value : this.#state.overwrite,
-      change.kind === "symlinks" ? change.value : this.#state.symlinks, this.#state.presetEncodingLabel);
+    if (change.kind === "overwrite") this.#state.overwrite = change.value;
+    else this.#state.symlinks = change.value;
     this.#state.touched = true;
   }
 

@@ -640,6 +640,7 @@ test("both layouts show editable targets and honest checks in both languages wit
   const {loadLocale,tFallback}=await server.ssrLoadModule("/src/lib/i18n.svelte.ts");
   const run=harness();
   await run.reviewTask({state:"failed",spec:spec()});
+  run.context.extraction.review.editBatch({ kind: "destination", index: 1, value: "  " });
   for(const locale of ["en-US","zh-CN"]) {
     await loadLocale(locale);run.context.tr=tFallback;
     for(const variant of ["modern","classic"]) {
@@ -647,6 +648,10 @@ test("both layouts show editable targets and honest checks in both languages wit
       const {body}=render(ToolsWorkspace,{props:{surface}});
       assert.ok(body.includes(spec().items[0].path));
       assert.ok(body.includes('value="/output/zip"'));
+      assert.ok(body.includes('aria-describedby="batch-error-1"'));
+      assert.ok(body.includes(tFallback("gui.batch.destination_required")));
+      assert.ok(body.includes(tFallback("gui.extract.conflict_policy")));
+      assert.ok(body.includes(tFallback("gui.extract.symlink_policy")));
       assert.ok(body.includes(tFallback("gui.batch.execution_hint")));
       assert.ok(body.includes(tFallback("gui.batch.add_archives")));
       assert.doesNotMatch(body,/gui\.batch\.|old-password|100%|Ready to start|batch-readiness/);

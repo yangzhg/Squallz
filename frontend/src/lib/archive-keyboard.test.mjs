@@ -107,6 +107,27 @@ test("the row Tab stop follows focus, then selection, and remains available afte
   assert.equal(archiveTabStopPath([], null), null);
 });
 
+test("the virtual list resolves each row once and shows progress only on the originating duplicate", async () => {
+  const { loadLocale, tFallback: tr } = await server.ssrLoadModule("/src/lib/i18n.svelte.ts");
+  await loadLocale("en-US");
+  const names = ["albums/", "sample.zip", "same.txt", "same.txt"];
+  let checks = 0;
+  const app = harness(["browseEntries", "previewPolicyFor", "entrySelectionLabel"], {
+    rowAt: (i) => ({ path: names[i], display: names[i], entry_type: i ? "file" : "dir", size: 0, encoding: "utf-8" }),
+    displayArchiveEntry, prefetchAround() {}, tr, pathBaseName: (path) => path,
+    actionLabel: (label) => label, archiveLikePath: (path) => { checks++; return path.endsWith(".zip"); },
+    selectedPaths: () => new Set(["sample.zip"]), previewOriginEntryPath: "same.txt",
+    previewOriginVirtualIndex: 3, previewBusy: () => true,
+  });
+  const rows = Array.from(app.browseEntries({ start: 0, end: names.length }));
+  assert.equal(checks, 3);
+  assert.deepEqual(rows.map((row) => row.previewActionIcon), ["folder-open", "eye", "external-link", "external-link"]);
+  assert.deepEqual(rows.map((row) => row.previewBusy), [false, false, false, true]);
+  assert.equal(rows[2].previewing, false);
+  assert.equal(rows[3].previewing, true);
+  assert.equal(rows[1].selectionLabel, "Deselect sample.zip");
+});
+
 function archiveBrowserView() {
   const rows = Array.from({ length: 3 }, (_, index) => ({
     source: { path: `notes-${index}.txt`, entry_type: "file" }, virtualIndex: index,
@@ -133,15 +154,14 @@ test("archive row selection, archive summaries and failure feedback preserve lit
   const entry = { name: `${name}.txt` };
   const currentArchive = { name: `${name}.zip`, entry_count: 2 };
   const app = harness(["entrySelectionLabel", "archiveLine", "archiveOpenFailureNotice"], {
-    tr, currentArchive, isEntrySelected: () => false, archiveFormat: () => "ZIP",
+    tr, currentArchive, archiveFormat: () => "ZIP",
     archiveOpenError: () => ({ key: "error.io" }), pathBaseName: (path) => path.split("/").at(-1),
   });
   try {
     for (const [locale, select, deselect, count] of [["en-US", "Select", "Deselect", "2 entries"], ["zh-CN", "选择", "取消选择", "2 个条目"]]) {
       await loadLocale(locale);
       for (const [selected, label] of [[false, select], [true, deselect]]) {
-        app.context.isEntrySelected = () => selected;
-        assert.equal(app.entrySelectionLabel(entry), `${label} ${entry.name}`);
+        assert.equal(app.entrySelectionLabel(entry, selected), `${label} ${entry.name}`);
       }
       assert.equal(app.archiveLine(), `${currentArchive.name} · ${count} · ZIP`);
       assert.ok(app.archiveOpenFailureNotice(`/archives/${currentArchive.name}`).includes(currentArchive.name));
@@ -248,7 +268,7 @@ test("opening a search result folder leaves feedback and focus with the latest v
   const pending = [];
   const notices = [];
   let focused = 0;
-  const app = harness(["openSearchResultFolder", "openArchiveDirectoryEntry"], {
+  const app = harness(["openSearchResultFolder", "visitDirectory"], {
     archiveDirs: ["$&"], filterText: () => "notes", rowAt: () => ({ path: "$&/notes.txt" }),
     blockSelectionScopedAction: () => false, clearEntryPreviewState() {}, document: { body: null, activeElement: null },
     enterDirPath: (path) => { assert.equal(path, "$&"); const visit = deferred(); pending.push(visit); return visit.promise; },
@@ -273,18 +293,41 @@ test("opening a folder from a row keeps navigation inside its contents without t
     const document = { body: {}, activeElement: origin };
     const listing = deferred();
     const focus = [];
-    const app = harness(["openArchiveDirectoryEntry"], {
+    const app = harness(["visitDirectory"], {
       document, archiveDirs: ["folder"], pathBaseName: () => "folder", clearEntryPreviewState() {},
-      enterDirPath: () => listing.promise, archiveBrowseError: () => null, browseScrollTop: 0,
+      enterDirPath: () => listing.promise.then(() => 0), archiveBrowseError: () => null, browseScrollTop: 0,
       recordValidationEvent() {}, showNotice() {}, tr: englishTranslate,
       totalRows: () => scenario === "empty" ? 0 : 2, focusArchiveRow: (index) => focus.push(index),
       archiveSearchInput: { focus: () => focus.push("search") },
     });
-    const open = app.openArchiveDirectoryEntry("folder/");
+    const open = app.visitDirectory({ kind: "open_dir", path: "folder/" });
     document.activeElement = scenario === "focus moved" ? {} : document.body;
     listing.resolve();
     await open;
     assert.deepEqual(focus, scenario === "row" ? [0] : scenario === "empty" ? ["search"] : [], scenario);
+  }
+});
+
+test("parent, breadcrumb and search location restore focus without checking an entry", async () => {
+  for (const [target, expected, reveal] of [
+    [{ kind: "go_up", level: 0 }, "a", undefined],
+    [{ kind: "breadcrumb", level: -1 }, "", undefined],
+    [{ kind: "open_dir", path: "a", label: "a", reveal: "a/photo.jpg" }, "a", "a/photo.jpg"],
+  ]) {
+    const dirs = ["a", "b"];
+    const focus = [];
+    const app = harness(["visitDirectory"], {
+      document: { body: null, activeElement: null }, archiveDirs: dirs, clearEntryPreviewState() {},
+      enterDirPath: async (path, file) => {
+        assert.deepEqual([path, file], [expected, reveal]);
+        dirs.splice(0, dirs.length, ...path.split("/").filter(Boolean));
+        return 502;
+      },
+      archiveBrowseError: () => null, browseScrollTop: 90, recordValidationEvent() {}, showNotice() {},
+      tr: englishTranslate, totalRows: () => 600, focusArchiveRow: (index) => focus.push(index),
+    });
+    await app.visitDirectory(target);
+    assert.deepEqual(focus, [502]);
   }
 });
 

@@ -20,9 +20,9 @@ import {
 } from "./ipc";
 import { createFormats, type CreateFormatId, type CreateProfileId } from "./ui-model";
 import type { UiMode } from "./uiMode.svelte";
+import type { DialogModule, FilePicker } from "./native-dialog";
 
 type CompressJobSpec = Extract<JobSpec, { kind: "compress" }>;
-type DialogModule = typeof import("@tauri-apps/plugin-dialog");
 
 export type CreatePreflightStage = ArchiveOutputStage;
 export type CreatePreflightPhase = ArchiveOutputPhase;
@@ -108,16 +108,8 @@ export type CreatePreflightEffect =
 
 export interface CreatePreflightServices {
   getDialogModule: () => Promise<DialogModule>;
-  openNativeDialog: (
-    kind: string,
-    open: DialogModule["open"],
-    options: NonNullable<Parameters<DialogModule["open"]>[0]>,
-  ) => ReturnType<DialogModule["open"]>;
-  saveNativeDialog: (
-    kind: string,
-    save: DialogModule["save"],
-    options: NonNullable<Parameters<DialogModule["save"]>[0]>,
-  ) => ReturnType<DialogModule["save"]>;
+  openNativeDialog: FilePicker<"open">;
+  saveNativeDialog: FilePicker<"save">;
   ensurePreflightListener: () => Promise<void>;
   nextRequestId: () => string;
   platform: () => DesktopPathPlatform;
@@ -187,6 +179,11 @@ export class CreatePreflightSession {
 
   get state(): CreatePreflightState {
     return { ...this.data, excludeCount: this.excludeCount, creatingSfx: this.creatingSfx, picker: this.picker, owner: this.owner };
+  }
+
+  get outputPath(): string | null {
+    if (!this.data.pending && !this.busy()) return null;
+    return this.data.plan?.primary_output ?? this.data.destination;
   }
 
   syncContext(context: CreatePreflightContext): boolean {
@@ -273,7 +270,7 @@ export class CreatePreflightSession {
           : this.tr("gui.create.choose_folder_to_archive"),
         multiple: true,
         directory: kind === "folder",
-      });
+      }, isCurrent);
       if (!isCurrent()) return;
       const paths = Array.isArray(selected) ? selected : selected ? [selected] : [];
       if (paths.length === 0) {
@@ -307,6 +304,7 @@ export class CreatePreflightSession {
     message: string,
     phase: "blocked" | "cancelled" = "blocked",
   ): void {
+    if (this.data.phase === "choosingDest") this.data.destination = null;
     this.workflow.issue(stage, message, phase);
   }
 
@@ -370,11 +368,12 @@ export class CreatePreflightSession {
         desktopDirname(inputs[0], platform), `${base}.${draft.outputExtension}`, platform,
       ),
       filters: [{ name: filterName, extensions }],
-    });
+    }, isCurrent);
     if (!isCurrent() || !selected) return null;
     const path = extensions.some((extension) => selected.toLowerCase().endsWith(`.${extension.toLowerCase()}`))
       ? selected
       : `${selected}.${draft.outputExtension}`;
+    this.data.destination = path;
     const authorization = await authorizeArchiveOutput({
       path, inspect: () => this.workflow.inspect(path, draft.splitSize !== null, draft.sfxTarget, isCurrent),
       isCurrent, confirm: async () => confirm, tr: (key) => this.tr(key), message: "gui.create.replace_existing",
@@ -405,6 +404,7 @@ export class CreatePreflightSession {
       const proposed = joinDesktopPath(folder, `${base}.${draft.outputExtension}`, this.services.platform());
       const path = await ipc.uniqueCreateDestination(proposed, draft.splitSize !== null);
       if (!isCurrent()) return null;
+      this.data.destination = path;
       return { path, replaceExisting: false, replacementGuard: null, confirmLateConflict: false };
     } catch {
       if (!isCurrent()) return null;
@@ -474,7 +474,6 @@ export class CreatePreflightSession {
         );
         return;
       }
-      this.data.destination = destination.path;
       const spec: CompressJobSpec = {
         kind: "compress",
         inputs: normalizedInputs,

@@ -73,6 +73,24 @@ test("matching requests share work and immediate submission flushes only the lat
   assert.equal(calls.length, 2, "a ready matching plan is reused");
 });
 
+test("a forced refresh of identical inputs ignores the old result and respects the new debounce", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const session = owner(t);
+  const old = deferred();
+  let reads = 0;
+  ipc.planExtract = async () => ++reads === 1 ? old.promise : plan({ estimated_conflicts: 3 });
+  const pending = session.request(input());
+  const refreshed = session.request(input(), { force: true, debounce: true });
+  old.resolve(plan());
+  await pending;
+  assert.equal(session.plan, null);
+  assert.equal(reads, 1);
+  t.mock.timers.tick(1000);
+  await refreshed;
+  assert.equal(reads, 2);
+  assert.equal(session.plan.estimated_conflicts, 3);
+});
+
 test("plan ownership includes every input field and late errors cannot replace a newer snapshot", async (t) => {
   const session = owner(t);
   const first = deferred();

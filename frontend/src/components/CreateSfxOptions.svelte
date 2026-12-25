@@ -1,54 +1,32 @@
 <script lang="ts">
   import Icon from "./Icon.svelte";
 
-  let {
-    variant,
-    classicSectionId,
-    enabled,
-    available,
-    targetLabel,
-    outputLabel,
-    summary,
-    signingWarning,
-    unavailableMessage,
-    disabled = false,
-    disabledReason = "",
-    loading = false,
-    tr,
-    onEnabledChange,
-  }: {
-    variant: "modern" | "classic";
-    classicSectionId?: string;
-    enabled: boolean;
-    available: boolean;
-    targetLabel: string;
-    outputLabel: string;
-    summary: string;
-    signingWarning: string;
-    unavailableMessage: string;
-    disabled?: boolean;
-    disabledReason?: string;
-    loading?: boolean;
-    tr: (key: string, fallback?: string) => string;
-    onEnabledChange: (enabled: boolean) => void;
-  } = $props();
+  import { tFallback as tr } from "../lib/i18n.svelte";
+  import type { CreateWorkspaceProps } from "./CreateWorkspace.svelte";
+
+  let { session, variant }: CreateWorkspaceProps = $props();
+  const enabled = $derived(session.options.state.sfxEnabled);
+  const loading = $derived(!session.capabilityReady);
+  const { available, target } = $derived(session.capability);
+  const disabledReason = $derived(session.view.optionsLockedReason() || (loading ? tr("gui.create.sfx_capability_loading") : ""));
+  const disabled = $derived(!available || Boolean(disabledReason));
 
   function changeEnabled(event: Event) {
     const input = event.currentTarget as HTMLInputElement;
     const requested = input.checked;
     // Keep the control in sync when the parent rejects this change.
     input.checked = enabled;
-    onEnabledChange(requested);
+    session.edit({ kind: "sfxEnabled", value: requested });
   }
 </script>
 
 {#snippet fields()}
   {@const toggleLabel = tr("gui.create.sfx_toggle")}
-  <label class="create-option-check" class:disabled={!available || disabled} title={disabledReason}>
+  <label class="create-option-check" class:disabled title={disabledReason}>
     <input
       type="checkbox"
       checked={enabled}
-      disabled={!available || disabled}
+      {disabled}
       aria-describedby={`${variant}-create-sfx-detail`}
       aria-label={disabledReason ? `${toggleLabel} · ${disabledReason}` : toggleLabel}
       onchange={changeEnabled}
@@ -56,6 +34,7 @@
     <span>{toggleLabel}</span>
   </label>
   {#if !loading}
+    {@const targetLabel = tr(`gui.create.sfx_target_${target}`)}
     <div
       class="create-sfx-target"
       aria-label={`${tr("gui.create.sfx_target_platform")}: ${targetLabel}`}
@@ -63,14 +42,12 @@
       <Icon name="panel-top" size={16} />
       <div>
         <span>{tr("gui.create.sfx_target_platform")}</span>
-        <strong>{targetLabel} · {outputLabel}</strong>
-        <small>{tr(
-          "gui.create.sfx_current_runtime_note",
-        )}</small>
+        <strong>{targetLabel} · {session.view.sfxOutputLabel()}</strong>
+        <small>{tr("gui.create.sfx_current_runtime_note")}</small>
       </div>
     </div>
   {/if}
-  <div id={`${variant}-create-sfx-detail`} class="volume-preview">{summary}</div>
+  <div id={`${variant}-create-sfx-detail`} class="volume-preview">{session.view.sfxSummary()}</div>
   {#if loading}
     <small class="create-option-help" role="status">{disabledReason}</small>
   {:else if enabled}
@@ -78,11 +55,11 @@
       <Icon name="shield-alert" size={16} />
       <span>
         <strong>{tr("gui.create.sfx_unsigned_heading")}</strong>
-        <span>{signingWarning}</span>
+        <span>{tr(`gui.create.sfx_signing_${target}`)}</span>
       </span>
     </p>
   {:else if !available}
-    <small class="create-option-error" role="status">{unavailableMessage}</small>
+    <small class="create-option-error" role="status">{session.view.sfxUnavailableMessage()}</small>
   {:else}
     <small class="create-option-help">{tr("gui.create.sfx_enable_hint")}</small>
   {/if}
@@ -95,5 +72,5 @@
   </section>
 {:else}
   <div class="classic-label">{tr("gui.create.self_extracting")}</div>
-  <div id={classicSectionId} class="classic-input create-option-classic classic-create-section-target">{@render fields()}</div>
+  <div id="classic-create-security" class="classic-input create-option-classic classic-create-section-target">{@render fields()}</div>
 {/if}

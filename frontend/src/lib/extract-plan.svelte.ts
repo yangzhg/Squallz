@@ -13,12 +13,9 @@ export type ExtractPlanInput = Readonly<{
 type ExtractPlanPhase = "idle" | "loading" | "ready" | "blocked" | "empty" | "error";
 type PlanRequest = {
   input: ExtractPlanInput;
-  key: string;
-  generation: number;
   requestId: string;
   promise: Promise<void>;
   resolve: () => void;
-  cancelRequested: boolean;
 };
 type PreviewPlan = (input: ExtractPlanInput) => ExtractPlanPreflightDto | null;
 const debounceMs = 140;
@@ -35,9 +32,9 @@ export class ExtractPlanSession {
   #plan = $state<ExtractPlanPreflightDto | null>(null);
   #phase = $state<ExtractPlanPhase>("idle");
   #key = "";
-  #generation = 0;
   #timer: ReturnType<typeof setTimeout> | null = null;
-  #queued: PlanRequest | null = null;
+  // The latest request owns the result. An older native read can still be settling.
+  #current: PlanRequest | null = null;
   #active: PlanRequest | null = null;
   #disposed = false;
 
@@ -59,56 +56,34 @@ export class ExtractPlanSession {
 
   request(input: ExtractPlanInput, { debounce = false, force = false } = {}): Promise<void> {
     if (this.#disposed) return Promise.resolve();
-    const snapshot = { ...input, selection: input.selection === null ? null : [...input.selection] };
-    const key = inputKey(snapshot);
+    const key = inputKey(input);
     if (!force && key === this.#key) {
       if (this.#plan || this.#phase === "empty") return Promise.resolve();
-      const active = this.#active;
-      if (active?.key === key && active.generation === this.#generation) return active.promise;
-      const queued = this.#queued;
-      if (queued?.key === key && queued.generation === this.#generation) {
-        if (!debounce && this.#timer !== null) {
-          this.clearDebounce();
-          this.startQueued();
-        }
-        return queued.promise;
+      const current = this.#current;
+      if (current) {
+        if (!debounce) this.flush();
+        return current.promise;
       }
     }
 
-    this.cancelActive();
-    const generation = ++this.#generation;
+    this.discardCurrent();
     this.#key = key;
     this.#plan = null;
     this.#phase = "loading";
-    let resolveRequest: () => void = () => undefined;
-    const promise = new Promise<void>((resolve) => { resolveRequest = resolve; });
-    const request: PlanRequest = {
-      input: snapshot,
-      key,
-      generation,
-      requestId: this.nextRequestId(),
-      promise,
-      resolve: resolveRequest,
-      cancelRequested: false,
+    let resolve!: () => void;
+    const promise = new Promise<void>((done) => { resolve = done; });
+    this.#current = {
+      input: { ...input, selection: input.selection && [...input.selection] },
+      requestId: this.nextRequestId(), promise, resolve,
     };
-    this.discardQueued();
-    this.#queued = request;
-    if (debounce) {
-      this.#timer = setTimeout(() => {
-        this.#timer = null;
-        this.startQueued();
-      }, debounceMs);
-    } else {
-      this.startQueued();
-    }
+    if (debounce) this.#timer = setTimeout(() => this.flush(), debounceMs);
+    else void this.startCurrent();
     return promise;
   }
 
   reset(): void {
-    this.cancelActive();
-    this.#generation += 1;
+    this.discardCurrent();
     this.#key = "";
-    this.discardQueued();
     this.#plan = null;
     this.#phase = "idle";
   }
@@ -118,62 +93,47 @@ export class ExtractPlanSession {
     this.reset();
   }
 
-  private clearDebounce(): void {
+  private flush(): void {
     if (this.#timer === null) return;
     clearTimeout(this.#timer);
     this.#timer = null;
+    void this.startCurrent();
   }
 
-  private discardQueued(): void {
-    this.clearDebounce();
-    const queued = this.#queued;
-    this.#queued = null;
-    queued?.resolve();
-  }
-
-  private cancelActive(): void {
-    const active = this.#active;
-    if (!active || active.cancelRequested) return;
-    active.cancelRequested = true;
-    void ipc.cancelExtractPlan(active.requestId).catch(() => {
+  private discardCurrent(): void {
+    const current = this.#current;
+    if (!current) return;
+    this.#current = null;
+    if (this.#timer !== null) clearTimeout(this.#timer);
+    this.#timer = null;
+    if (current === this.#active) {
       // The read-only plan may already have completed.
-    });
+      void ipc.cancelExtractPlan(current.requestId).catch(() => {});
+    } else current.resolve();
   }
 
-  private startQueued(): void {
-    if (this.#disposed || this.#active || this.#timer !== null || !this.#queued) return;
-    const request = this.#queued;
-    this.#queued = null;
+  private async startCurrent(): Promise<void> {
+    const request = this.#current;
+    if (!request || this.#active || this.#timer !== null) return;
     this.#active = request;
-    void this.refresh(request).finally(() => {
-      request.resolve();
-      if (this.#active !== request) return;
-      this.#active = null;
-      this.startQueued();
-    });
-  }
-
-  private isCurrent(request: PlanRequest): boolean {
-    return request.generation === this.#generation && request.key === this.#key;
-  }
-
-  private async refresh(request: PlanRequest): Promise<void> {
     try {
       const { input } = request;
       const plan = this.preview(input) ?? await ipc.planExtract(
         input.path, input.displayPath, input.dest, input.selection, input.smart, input.encoding, request.requestId,
       );
-      if (!this.isCurrent(request)) return;
-      if (plan.entries === 0) {
-        this.#phase = "empty";
-        return;
+      if (request !== this.#current) return;
+      if (plan.entries === 0) this.#phase = "empty";
+      else {
+        this.#plan = plan;
+        this.#phase = plan.space_ok ? "ready" : "blocked";
       }
-      this.#plan = plan;
-      this.#phase = plan.space_ok ? "ready" : "blocked";
     } catch {
-      if (!this.isCurrent(request)) return;
-      this.#plan = null;
-      this.#phase = "error";
+      if (request === this.#current) this.#phase = "error";
+    } finally {
+      this.#active = null;
+      request.resolve();
+      if (this.#current === request) this.#current = null;
+      else void this.startCurrent();
     }
   }
 }

@@ -19,10 +19,10 @@
   import { onMount } from "svelte";
   import ArchivePresetPicker from "./ArchivePresetPicker.svelte";
   import ExtractPlanSummary from "./ExtractPlanSummary.svelte";
+  import ExtractPolicyFields from "./ExtractPolicyFields.svelte";
   import Icon from "./Icon.svelte";
   import { tFallback as tr } from "../lib/i18n.svelte";
-  import { extractOverwriteLabel, extractSymlinkLabel } from "../lib/archive-option-labels";
-  import type { ExtractDestinationMode, ExtractOverwriteMode, ExtractSymlinkMode } from "../lib/extract-options-draft.svelte";
+  import type { ExtractDestinationMode } from "../lib/extract-options-draft.svelte";
   let { variant, session, view, presets, bridge }: {
     variant: ExtractWorkspaceVariant;
     session: ExtractWorkspaceSession;
@@ -31,8 +31,6 @@
     bridge: ExtractWorkspaceBridge;
   } = $props();
   const extractDestinationModes: ExtractDestinationMode[] = ["smart", "archive", "same", "choose"];
-  const extractOverwriteModes: ExtractOverwriteMode[] = ["ask", "skip", "overwrite", "rename"];
-  const extractSymlinkModes: ExtractSymlinkMode[] = ["preserve", "skip", "follow"];
   const labelWithDisabledReason = (label: string, reason: string) => reason ? `${label} · ${reason}` : label;
   const classic = $derived(variant === "classic");
   const archiveRequiredReason = $derived(session.archiveRequiredReason);
@@ -56,8 +54,9 @@
       <h1 id="extract-workspace-heading" tabindex="-1">{tr("gui.extract.settings_title")}</h1>
       {#if session.archive}
         <p class="extract-source">
-          <Icon name="archive" size={15} />{classic ? bridge.archiveLine : bridge.archiveTitle}
+          <Icon name="archive" size={15} />{classic && session.state.scope === "all" ? bridge.archiveLine : bridge.archiveTitle}
           <span>· {view.extractSelectionLabel()}</span>
+          {#if session.state.selection.length === 1}<bdi>{session.state.selection[0]}</bdi>{/if}
         </p>
       {/if}
     </div>
@@ -101,24 +100,7 @@
           {/if}
         </div>
         <div class="extract-policy-fields">
-          <label class="operation-field">
-            <span class:extract-warning={Boolean(plan?.estimated_conflicts)}>
-              {plan?.estimated_conflicts
-                ? tr("gui.extract.conflict_count", { count: plan.estimated_conflicts.toLocaleString() })
-                : tr("gui.extract.conflict_policy")}
-            </span>
-            <select class="operation-input" value={session.state.overwrite} disabled={!session.archive}
-              onchange={(event) => session.selectPolicy({ kind: "overwrite", value: event.currentTarget.value as ExtractOverwriteMode })}>
-              {#each extractOverwriteModes as mode (mode)}<option value={mode}>{extractOverwriteLabel(mode)}</option>{/each}
-            </select>
-          </label>
-          <label class="operation-field">
-            <span>{tr("gui.extract.symlink_policy")}</span>
-            <select class="operation-input" value={session.state.symlinks} disabled={!session.archive}
-              onchange={(event) => session.selectPolicy({ kind: "symlinks", value: event.currentTarget.value as ExtractSymlinkMode })}>
-              {#each extractSymlinkModes as mode (mode)}<option value={mode}>{extractSymlinkLabel(mode)}</option>{/each}
-            </select>
-          </label>
+          <ExtractPolicyFields draft={session.state} disabled={!session.archive} onChange={(change) => session.selectPolicy(change)} />
         </div>
         <dl class="extract-facts">
           <div><dt>{tr("gui.extract.password")}</dt><dd>{bridge.password}</dd></div>

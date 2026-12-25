@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, tick, untrack } from "svelte";
+  import type { DialogModule, PickerOptions } from "./lib/native-dialog";
   import {
     SettingsSession,
     isSettingsPersistenceFailure,
@@ -101,8 +102,6 @@
     filterText,
     findLoadedRow,
     forgetCurrentArchivePassword,
-    gotoBreadcrumb,
-    goUp,
     installArchivePreview,
     loadRowAt,
     openArchive as openArchiveStore,
@@ -289,9 +288,8 @@
   } from "./lib/ui-model";
 
   type Mode = UiMode;
-  type DialogModule = typeof import("@tauri-apps/plugin-dialog");
-  type OpenDialogOptions = NonNullable<Parameters<DialogModule["open"]>[0]>;
-  type SaveDialogOptions = NonNullable<Parameters<DialogModule["save"]>[0]>;
+  type OpenDialogOptions = PickerOptions<"open">;
+  type SaveDialogOptions = PickerOptions<"save">;
   type NativeDialogOptions = OpenDialogOptions | SaveDialogOptions;
   type PlatformKind = "macos" | "windows" | "linux";
   type MacosSfxPublisherComponentType = typeof MacosSfxPublisherComponent;
@@ -322,21 +320,11 @@
     canRename: boolean;
     isDir: boolean;
   };
-  type PreviewPolicyKind = "none" | "folder" | "nested" | "system-file";
-  type PreviewPolicyCode =
-    | "no_archive"
-    | "select_one"
-    | "folder"
-    | "nested"
-    | "system_type"
-    | "system_unknown"
-    | "system_ready"
-    | "nested_ready"
-    | "failed";
   type PreviewPolicy = {
-    kind: PreviewPolicyKind;
+    kind: "none" | "folder" | "nested" | "system-file";
+    code: "no_archive" | "select_one" | "folder" | "nested" | "system_type" | "system_unknown";
+    icon: BrowserEntry["previewActionIcon"];
     label: string;
-    code: PreviewPolicyCode;
     disabledReason: string;
   };
   type ValidationWindow = Window & {
@@ -567,10 +555,7 @@
       platform: platformKind(),
       archiveTitle: archiveTitle(),
     }),
-    choose: async (purpose, options, isCurrent) => {
-      const { open } = await getDialogModule();
-      return isCurrent() ? openNativeDialog(purpose, open, options) : null;
-    },
+    choose: choosePaths,
     submit: submitJob,
     submitArchive: submitCurrentArchiveJob,
     blocked: () => Boolean(focusBlockingTaskIfAny()),
@@ -667,11 +652,7 @@
       visibleTaskId: taskWindowMode ? taskDialogTask()?.id ?? null : taskCenterOpen
         ? taskCenterSelectedTaskId : taskDialogDismissedId === taskDialogTaskId ? null : taskDialogTaskId,
     }),
-    choose: async (purpose, options, isCurrent) => {
-      const { open } = await getDialogModule();
-      if (!isCurrent()) return null;
-      return openNativeDialog(purpose, open, options);
-    },
+    choose: choosePaths,
     submitJob,
     submissionBlocked: () => Boolean(focusBlockingTaskIfAny()),
     isSubmitBlocked: isJobSubmitBlocked,
@@ -1030,6 +1011,7 @@
   });
 
   $effect(() => extraction.sync());
+  $effect(() => extraction.syncSubmissions(jobRows));
 
   let nativeMenuConnection = $state<NativeMenuConnection | null>(null);
   let textEditingFocused = $state(false);
@@ -1049,7 +1031,7 @@
       canRename: canRenameSelection(),
       canPreview: canPreviewEntrySelection(),
       canSelectAll: !archiveSelectionControl().disabled,
-      hasParent: canGoUpArchive(),
+      hasParent: Boolean(currentArchive && archiveDirs.length),
       textSelection: textEditingFocused || taskCenterFocused,
       taskCenterAvailable: !modeSelectionBlocked && !blockingModalVisible(),
     };
@@ -1091,7 +1073,7 @@
           archiveSearchInput?.focus();
           archiveSearchInput?.select();
         },
-        go_up: goArchiveUp,
+        go_up: () => visitDirectory({ kind: "go_up", level: archiveDirs.length - 2 }),
         task_center: () => openTaskCenter(document.activeElement instanceof HTMLElement ? document.activeElement : null),
         select_all: () => {
           if (!isTextEditingTarget(document.activeElement) && !taskWindowMode && !modeSelectionBlocked
@@ -1205,7 +1187,7 @@
   });
 
   onMount(() => {
-    void showNativeWindow();
+    if (taskWindowMode) void showNativeTaskWindow();
   });
 
   onMount(() => {
@@ -2181,8 +2163,8 @@
       setDensity,
       activeTheme,
       availableLanguages,
-      chooseDefaultCreateFolder,
-      chooseDefaultExtractFolder,
+      chooseDefaultCreateFolder: () => chooseDefaultFolder("create"),
+      chooseDefaultExtractFolder: () => chooseDefaultFolder("extract"),
       fileManagerLabel,
       openWithLabel,
       updateCheckPreview,
@@ -2292,8 +2274,8 @@
         extract_all: destination,
         extract_selection: destination,
       },
-      previewLabel: previewActionLabel(),
-      previewIcon: previewActionIcon(),
+      previewLabel: selectionPreviewLabel,
+      previewIcon: selectionPreview.icon,
       nestedPreview: Boolean(nestedPreview),
     };
   }
@@ -2301,8 +2283,8 @@
   function archivePreviewView(): ArchivePreviewView {
     const rows = nestedPreview?.items.slice(0, 5) ?? [];
     return {
-      policyKind: activePreviewPolicyKind(),
-      policyCode: activePreviewPolicyCode(),
+      policyKind: entryPreviewFailure ? "failed" : nestedPreview ? "nested" : entryPreview ? "system-file" : selectionPreview.kind,
+      policyCode: entryPreviewFailure ? "failed" : nestedPreview ? "nested_ready" : entryPreview ? "system_ready" : selectionPreview.code,
       nested: nestedPreview
         ? {
             title: nestedPreviewTitle(),
@@ -2316,8 +2298,8 @@
       failed: Boolean(entryPreviewFailure),
       entry: entryPreview,
       canPreview: appActionEnabled("preview_entry"),
-      actionLabel: previewActionLabel(),
-      actionIcon: previewActionIcon(),
+      actionLabel: selectionPreviewLabel,
+      actionIcon: selectionPreview.icon,
       disabledReason: previewSelectedDisabledReason(),
     };
   }
@@ -2865,32 +2847,14 @@
     return normalizedDefaultExtractDir(value) ?? tr("gui.settings.folder.next_to_archive");
   }
 
-  async function chooseDefaultExtractFolder() {
+  async function chooseDefaultFolder(kind: "create" | "extract") {
     try {
-      const { open } = await getDialogModule();
-      const selected = await openNativeDialog("settings.default-extract-folder", open, {
-        title: tr("gui.settings.folder.choose_title"),
-        multiple: false,
-        directory: true,
+      const selected = await choosePaths(`settings.default-${kind}-folder`, {
+        title: tr(kind === "create" ? "gui.settings.folder.choose_create_title" : "gui.settings.folder.choose_title"),
+        multiple: false, directory: true,
       });
       if (typeof selected === "string") {
-        settingsSession.setGeneral("defaultExtractDir", selected);
-      }
-    } catch {
-      showNotice(tr("gui.settings.folder.picker_requires_desktop_service"));
-    }
-  }
-
-  async function chooseDefaultCreateFolder() {
-    try {
-      const { open } = await getDialogModule();
-      const selected = await openNativeDialog("settings.default-create-folder", open, {
-        title: tr("gui.settings.folder.choose_create_title"),
-        multiple: false,
-        directory: true,
-      });
-      if (typeof selected === "string") {
-        settingsSession.setGeneral("defaultCreateDir", selected);
+        settingsSession.setGeneral(kind === "create" ? "defaultCreateDir" : "defaultExtractDir", selected);
       }
     } catch {
       showNotice(tr("gui.settings.folder.picker_requires_desktop_service"));
@@ -2971,7 +2935,7 @@
         multiple: false,
         directory: false,
         filters,
-      });
+      }, isCurrent);
       if (!isCurrent()) return;
     } catch {
       if (isCurrent()) showNotice(tr("gui.archive.open_requires_desktop_dialog"));
@@ -3232,6 +3196,7 @@
     prefetchAround(window.start);
     prefetchAround(Math.max(window.end - 1, 0));
     const showLocation = Boolean(filterText().trim());
+    const selection = selectedPaths();
     const entries: (BrowserEntry | null)[] = [];
     for (let index = window.start; index < window.end; index += 1) {
       const row = rowAt(index);
@@ -3240,14 +3205,17 @@
         continue;
       }
       const entry = displayArchiveEntry(row, index, showLocation, tr);
+      const selected = selection.has(row.path);
+      const policy = previewPolicyFor(row.path, row.entry_type);
+      const origin = previewOriginEntryPath === row.path && (previewOriginVirtualIndex === null || previewOriginVirtualIndex === index);
+      const busy = origin && previewBusy();
       entries.push({
-        ...entry,
-        selected: isEntrySelected(entry),
-        previewing: isEntryPreviewActive(entry),
-        previewBusy: isEntryPreviewBusy(entry),
-        selectionLabel: entrySelectionLabel(entry),
-        previewActionLabel: previewEntryActionLabel(entry),
-        previewActionIcon: previewActionIcon(row.path, row.entry_type),
+        ...entry, selected,
+        selectionLabel: entrySelectionLabel(entry, selected),
+        previewBusy: busy,
+        previewing: origin && Boolean(busy || nestedPreview || entryPreviewForPath(row.path) || entryPreviewFailure?.entryPath === row.path),
+        previewActionLabel: busy ? tr("gui.preview.loading") : policy.label,
+        previewActionIcon: policy.icon,
       });
     }
     return entries;
@@ -3321,17 +3289,9 @@
     return Boolean(currentArchive && (currentArchive.garbled_count > 0 || currentArchive.non_utf8_name_count > 0));
   }
 
-  function isEntrySelected(entry: DisplayEntry): boolean {
-    if (!currentArchive) return false;
-    if (entry.source) return selectedPaths().has(entry.source.path);
-    if (!import.meta.env.DEV) return false;
-    return entry.name === "Launch plan.pdf" || entry.name === "screenshots" || entry.name === "财务报表.xlsx";
-  }
-
-  function entrySelectionLabel(entry: DisplayEntry): string {
+  function entrySelectionLabel(entry: DisplayEntry, selected: boolean): string {
     const name = entry.name || entry.source?.path || tr("gui.selection.entry");
-    const key = isEntrySelected(entry) ? "gui.selection.deselect_entry" : "gui.selection.select_entry";
-    return tr(key, { name });
+    return tr(selected ? "gui.selection.deselect_entry" : "gui.selection.select_entry", { name });
   }
 
   function entryPreviewForPath(entryPath: string): EntryPreviewDto | null {
@@ -3341,25 +3301,6 @@
 
   function hasPreparedPreviewForPath(entryPath: string): boolean {
     return Boolean(currentArchive && previewSession.hasPrepared(currentArchive.source, currentArchive.path, entryPath));
-  }
-
-  function isEntryPreviewActive(entry: DisplayEntry): boolean {
-    if (
-      !entry.source ||
-      previewOriginEntryPath !== entry.source.path ||
-      (
-        previewOriginVirtualIndex !== null &&
-        entry.virtualIndex !== previewOriginVirtualIndex
-      )
-    ) {
-      return false;
-    }
-    return Boolean(
-      previewBusy() ||
-      nestedPreview ||
-      entryPreviewForPath(entry.source.path) ||
-      entryPreviewFailure?.entryPath === entry.source.path,
-    );
   }
 
   function clearEntryPreviewState(restoreEntryFocus = false) {
@@ -3578,7 +3519,7 @@
       archive_like: archiveLikePath(entry.source.path),
     });
     if (entry.source.entry_type === "dir") {
-      await openArchiveDirectoryEntry(entry.source.path);
+      await visitDirectory({ kind: "open_dir", path: entry.source.path });
       return;
     }
     if (blockSelectionScopedAction()) return;
@@ -3594,34 +3535,8 @@
     await submitPreviewEntry(entry.source.path, entry.source.entry_type, entry.virtualIndex ?? null);
   }
 
-  function canGoUpArchive(): boolean {
-    return Boolean(currentArchive && archiveDirs.length > 0);
-  }
-
-  async function goArchiveUp() {
-    if (!canGoUpArchive()) return;
-    const targetDirectory = archiveDirs.slice(0, -1).join("/");
-    clearEntryPreviewState();
-    await goUp();
-    if (archiveBrowseError() || archiveDirs.join("/") !== targetDirectory) return;
-    browseScrollTop = 0;
-    recordValidationEvent("frontend.entry.go_up", {
-      path: archiveDirs.join("/"),
-    });
-    showNotice(tr("gui.nav.opened_parent_folder"));
-  }
-
-  async function openArchiveBreadcrumb(level: number) {
-    if (!currentArchive) return;
-    const targetDirectory = archiveDirs.slice(0, level + 1).join("/");
-    clearEntryPreviewState();
-    await gotoBreadcrumb(level);
-    if (archiveBrowseError() || archiveDirs.join("/") !== targetDirectory) return;
-    browseScrollTop = 0;
-    recordValidationEvent("frontend.entry.breadcrumb", {
-      level,
-      path: archiveDirs.slice(0, level + 1).join("/"),
-    });
+  function openArchiveBreadcrumb(level: number) {
+    return visitDirectory({ kind: "breadcrumb", level });
   }
 
   function showEntryContextAt(x: number, y: number, entry: DisplayEntry) {
@@ -3858,14 +3773,30 @@
     });
   }
 
-  async function openNativeDialog(kind: string, open: DialogModule["open"], options: OpenDialogOptions) {
-    recordNativeDialogRequest(kind, options);
-    return withNativeDialog(() => open(options));
+  async function choosePaths(kind: string, options: OpenDialogOptions, isCurrent = () => true) {
+    const { open } = await getDialogModule();
+    return isCurrent() ? openNativeDialog(kind, open, options, isCurrent) : null;
   }
 
-  async function saveNativeDialog(kind: string, save: DialogModule["save"], options: SaveDialogOptions) {
-    recordNativeDialogRequest(kind, options);
-    return withNativeDialog(() => save(options));
+  function openNativeDialog(kind: string, open: DialogModule["open"], options: OpenDialogOptions, isCurrent?: () => boolean) {
+    return filePanel(kind, options, () => open(options), isCurrent);
+  }
+
+  function saveNativeDialog(kind: string, save: DialogModule["save"], options: SaveDialogOptions, isCurrent?: () => boolean) {
+    return filePanel(kind, options, () => save(options), isCurrent);
+  }
+
+  function filePanel<T>(kind: string, options: NativeDialogOptions, show: () => Promise<T>, isCurrent = () => true) {
+    return withNativeDialog(async () => {
+      // AppKit attaches the sheet to its parent. Order it forward without forcing app activation.
+      if (nativeDialogCount === 1 && platformKind() === "macos") {
+        const { getCurrentWindow } = await import("@tauri-apps/api/window");
+        await getCurrentWindow().show();
+        if (!isCurrent()) return null;
+      }
+      recordNativeDialogRequest(kind, options);
+      return show();
+    });
   }
 
   async function withNativeDialog<T>(show: () => Promise<T>): Promise<T> {
@@ -4232,12 +4163,6 @@
     return hasArchiveSelection() && !archiveMutationDisabledReason() && singleSelectedPath() !== null;
   }
 
-  function entryExtension(entryPath: string): string {
-    const name = pathBaseName(entryPath);
-    const index = name.lastIndexOf(".");
-    return index > 0 ? name.slice(index + 1).toLowerCase() : "";
-  }
-
   function previewEntryForPath(entryPath: string): EntryDto | null {
     return entryPath === singleSelectedPath() ? singleSelectedRow : findLoadedRow(entryPath);
   }
@@ -4246,61 +4171,33 @@
     return previewEntryForPath(entryPath)?.display || pathBaseName(entryPath);
   }
 
-  function previewSystemCode(entryPath: string): PreviewPolicyCode {
-    const ext = entryExtension(entryPath);
-    return ext ? "system_type" : "system_unknown";
-  }
-
   function previewPolicyFor(entryPath: string | null, entryType: EntryDto["entry_type"] | null = null): PreviewPolicy {
-    if (!currentArchive) {
+    if (!currentArchive || !entryPath) {
       return {
-        kind: "none",
-        label: tr("gui.preview.no_file"),
-        code: "no_archive",
-        disabledReason: tr("gui.preview.open_archive_first"),
+        kind: "none", icon: "eye", label: tr("gui.preview.no_file"),
+        code: currentArchive ? "select_one" : "no_archive",
+        disabledReason: tr(currentArchive ? "gui.preview.select_one" : "gui.preview.open_archive_first"),
       };
     }
-    if (!entryPath) {
-      return {
-        kind: "none",
-        label: tr("gui.preview.no_file"),
-        code: "select_one",
-        disabledReason: tr("gui.preview.select_one"),
-      };
-    }
-
-    const resolvedType = entryType ?? entryTypeForPath(entryPath);
-    if (resolvedType === "dir" || entryPath.endsWith("/")) {
-      return {
-        kind: "folder",
-        label: tr("gui.preview.open_folder"),
-        code: "folder",
-        disabledReason: "",
-      };
+    if ((entryType ?? entryTypeForPath(entryPath)) === "dir" || entryPath.endsWith("/")) {
+      return { kind: "folder", code: "folder", icon: "folder-open", label: tr("gui.preview.open_folder"), disabledReason: "" };
     }
     if (archiveLikePath(entryPath)) {
-      return {
-        kind: "nested",
-        label: actionLabel("Preview"),
-        code: "nested",
-        disabledReason: "",
-      };
+      return { kind: "nested", code: "nested", icon: "eye", label: actionLabel("Preview"), disabledReason: "" };
     }
-
+    const name = pathBaseName(entryPath);
+    const dot = name.lastIndexOf(".");
     return {
-      kind: "system-file",
-      label: tr("gui.action.open_preview"),
-      code: previewSystemCode(entryPath),
-      disabledReason: "",
+      kind: "system-file", icon: "external-link", label: tr("gui.action.open_preview"), disabledReason: "",
+      code: dot > 0 && dot < name.length - 1 ? "system_type" : "system_unknown",
     };
   }
 
-  function selectedPreviewPolicy(): PreviewPolicy {
-    return previewPolicyFor(singleSelectedPath());
-  }
+  const selectionPreview = $derived(previewPolicyFor(singleSelectedPath()));
+  const selectionPreviewLabel = $derived(previewBusy() ? tr("gui.preview.loading") : selectionPreview.label);
 
   function canPreviewEntrySelection(): boolean {
-    return !archiveSelectionBusyReason() && selectedPreviewPolicy().kind !== "none" && !previewBusy();
+    return !archiveSelectionBusyReason() && selectionPreview.kind !== "none" && !previewBusy();
   }
 
   function renameSelectedDisabledReason(): string {
@@ -4338,44 +4235,7 @@
     const selectionBusy = archiveSelectionBusyReason();
     if (selectionBusy) return selectionBusy;
     if (previewBusy()) return tr("gui.preview.loading");
-    return selectedPreviewPolicy().disabledReason;
-  }
-
-  function previewActionLabel(
-    entryPath: string | null = singleSelectedPath(),
-    entryType: EntryDto["entry_type"] | null = null,
-  ): string {
-    if (previewBusy()) return tr("gui.preview.loading");
-    return previewPolicyFor(entryPath, entryType).label;
-  }
-
-  function previewActionIcon(
-    entryPath: string | null = singleSelectedPath(),
-    entryType: EntryDto["entry_type"] | null = null,
-  ): "external-link" | "folder-open" | "eye" {
-    const kind = previewPolicyFor(entryPath, entryType).kind;
-    if (kind === "folder") return "folder-open";
-    if (kind === "system-file") return "external-link";
-    return "eye";
-  }
-
-  function isEntryPreviewBusy(entry: DisplayEntry): boolean {
-    return Boolean(
-      previewBusy() &&
-      entry.source &&
-      previewOriginEntryPath === entry.source.path &&
-      (
-        previewOriginVirtualIndex === null ||
-        previewOriginVirtualIndex === entry.virtualIndex
-      ),
-    );
-  }
-
-  function previewEntryActionLabel(entry: DisplayEntry): string {
-    if (!entry.source) return "";
-    return isEntryPreviewBusy(entry)
-      ? tr("gui.preview.loading")
-      : previewPolicyFor(entry.source.path, entry.source.entry_type).label;
+    return selectionPreview.disabledReason;
   }
 
   function archiveActionTitle(enabled: boolean): string {
@@ -4457,37 +4317,6 @@
       return tr("gui.preview.select_file");
     }
     return formatBytes(entryPreview.size);
-  }
-
-  function selectedPreviewPolicyCode(): PreviewPolicyCode {
-    return selectedPreviewPolicy().code;
-  }
-
-  function activePreviewPolicyKind(): PreviewPolicyKind | "failed" {
-    if (entryPreviewFailure) return "failed";
-    if (nestedPreview) return "nested";
-    if (entryPreview) return "system-file";
-    return selectedPreviewPolicy().kind;
-  }
-
-  function entryPreviewPolicyCode(): PreviewPolicyCode {
-    if (!entryPreview) return selectedPreviewPolicyCode();
-    return "system_ready";
-  }
-
-  function activeEntryPreviewPolicyCode(): PreviewPolicyCode {
-    if (entryPreviewFailure) return "failed";
-    if (entryPreview) return entryPreviewPolicyCode();
-    return selectedPreviewPolicyCode();
-  }
-
-  function nestedPreviewPolicyCode(): PreviewPolicyCode {
-    return "nested_ready";
-  }
-
-  function activePreviewPolicyCode(): PreviewPolicyCode {
-    if (nestedPreview) return nestedPreviewPolicyCode();
-    return activeEntryPreviewPolicyCode();
   }
 
   function retryEntryPreview() {
@@ -4645,6 +4474,7 @@
     }
     try {
       const id = await submitJob(spec);
+      if (spec.kind === "extract" && spec.expected_destination) extraction.trackSubmission(id, spec);
       showNotice(success, id);
       return true;
     } catch (error) {
@@ -4761,7 +4591,7 @@
           title: tr("gui.add.choose_files_to_add"),
           multiple: true,
           directory: false,
-        });
+        }, () => isCurrentArchiveAddPreparation(request));
       } catch {
         if (!isCurrentArchiveAddPreparation(request)) return;
         showNotice(tr("gui.add.picker_failed"));
@@ -4934,44 +4764,44 @@
   async function openSearchResultFolder(entry: DisplayEntry) {
     if (!entry.location || !entry.source || !filterText().trim() || entry.virtualIndex === undefined
       || rowAt(entry.virtualIndex)?.path !== entry.source.path || blockSelectionScopedAction()) return;
-    await openArchiveDirectoryEntry(entry.location.path, entry.location.label);
+    await visitDirectory({ kind: "open_dir", ...entry.location, reveal: entry.source.path });
   }
 
-  async function openArchiveDirectoryEntry(entryPath: string, resultFolderLabel?: string) {
-    if (!currentArchive) return;
-    const name = resultFolderLabel ?? pathBaseName(entryPath.replace(/\/+$/g, ""));
-    if (!name) {
+  async function visitDirectory(target:
+    | { kind: "open_dir"; path: string; label?: string; reveal?: string }
+    | { kind: "breadcrumb" | "go_up"; level: number }
+  ) {
+    if (!currentArchive || (target.kind === "go_up" && !archiveDirs.length)) return;
+    const opening = target.kind === "open_dir";
+    const directory = opening ? target.path.replaceAll("\\", "/").replace(/^\/+|\/+$/g, "")
+      : archiveDirs.slice(0, target.level + 1).join("/");
+    const name = opening ? target.label ?? pathBaseName(directory) : "";
+    if (opening && !name) {
       showNotice(tr("gui.preview.open_folder_failed"));
       return;
     }
-    const directory = entryPath
-      .replaceAll("\\", "/")
-      .replace(/^\/+|\/+$/g, "");
+    const origin = document.activeElement;
+    const focusContents = !opening || target.reveal || origin?.closest("[data-virtual-list]");
     const id = currentArchive.id;
     const navigation = taskReviewRequestGeneration;
-    const origin = document.activeElement;
-    const focusContents = resultFolderLabel !== undefined || origin?.closest("[data-virtual-list]");
     const viewMode = mode;
     clearEntryPreviewState();
-    const listing = enterDirPath(directory);
-    const generation = archiveBrowseGeneration();
-    await listing;
-    const isCurrent = () => archiveBrowseGeneration() === generation && currentArchive?.id === id
-      && taskReviewRequestGeneration === navigation && mode === viewMode
-      && !archiveBrowseError() && archiveDirs.join("/") === directory;
-    if (!isCurrent()) return;
     browseScrollTop = 0;
-    recordValidationEvent("frontend.entry.open_dir", {
-      entry_path: entryPath,
-      name,
-      path: archiveDirs.join("/"),
+    const listing = enterDirPath(directory, opening ? target.reveal : undefined);
+    const generation = archiveBrowseGeneration();
+    const index = await listing;
+    if (archiveBrowseGeneration() !== generation || currentArchive?.id !== id
+      || taskReviewRequestGeneration !== navigation || mode !== viewMode
+      || archiveBrowseError() || archiveDirs.join("/") !== directory) return;
+
+    recordValidationEvent(`frontend.entry.${target.kind}`, {
+      path: directory, ...(opening ? { entry_path: target.path, name } : { level: target.level }),
     });
-    showNotice(tr("gui.preview.folder_opened").replace("{name}", () => name));
-    if (!focusContents) return;
-    const canFocus = () => isCurrent() && screen === "browse" && !blockingModalVisible() && !taskCenterOpen
-      && !modeSelectionBlocked && (document.activeElement === origin || document.activeElement === document.body);
-    if (!canFocus()) return;
-    if (totalRows()) await focusArchiveRow(0, null, canFocus);
+    if (opening) showNotice(tr("gui.preview.folder_opened").replace("{name}", () => name));
+    else if (target.kind === "go_up") showNotice(tr("gui.nav.opened_parent_folder"));
+    const canFocus = () => document.activeElement === origin || document.activeElement === document.body;
+    if (!focusContents || !canFocus() || screen !== "browse" || blockingModalVisible() || taskCenterOpen || modeSelectionBlocked) return;
+    if (totalRows()) await focusArchiveRow(index, null, canFocus);
     else archiveSearchInput?.focus({ preventScroll: true });
   }
 
@@ -4989,7 +4819,7 @@
       return;
     }
     if (entryType === "dir" || entryPath.endsWith("/") || entryTypeForPath(entryPath) === "dir") {
-      await openArchiveDirectoryEntry(entryPath);
+      await visitDirectory({ kind: "open_dir", path: entryPath });
       return;
     }
     if (blockSelectionScopedAction()) return;
@@ -6085,7 +5915,7 @@
       const selected = await openNativeDialog("update-review.source", open, {
         title: kind === "folder" ? tr("gui.update_review.choose_folder") : tr("gui.update_review.choose_file"),
         multiple: false, directory: kind === "folder", defaultPath: path || undefined,
-      });
+      }, isCurrent);
       return Array.isArray(selected) ? selected[0] ?? null : selected;
     });
   }
@@ -6566,7 +6396,7 @@
     },
   };
 
-  async function showNativeWindow() {
+  async function showNativeTaskWindow() {
     try {
       const { getCurrentWindow } = await import("@tauri-apps/api/window");
       const appWindow = getCurrentWindow();
@@ -6701,8 +6531,8 @@
 
   function classicCommandDisplayLabel(label: string): string {
     if (label === "View") {
-      const entryPath = singleSelectedPath();
-      return entryPath ? previewActionLabel(entryPath) : tr("gui.action.open_preview");
+      if (!singleSelectedPath()) return tr("gui.action.open_preview");
+      return selectionPreviewLabel;
     }
     return label === "Extract To" && hasArchiveSelection()
       ? actionLabel("Extract selected")
@@ -6998,6 +6828,9 @@
 {/if}
 
 {#if entryContext}
+  {@const type = entryContext.isDir ? "dir" : "file"}
+  {@const preview = previewPolicyFor(entryContext.path, type)}
+  {@const previewLabel = previewBusy() ? tr("gui.preview.loading") : preview.label}
   <div
     bind:this={entryContextMenu}
     class={`entry-context-menu themed-root palette-${settingsSession.colors.palette} theme-${activeTheme}`}
@@ -7017,7 +6850,10 @@
     <button role="menuitem" disabled={!appActionEnabled("delete_entries")} title={deleteSelectedDisabledReason()} onclick={() => void runEntryContextAction("delete")}><Icon name="x-circle" size={15} />{actionLabel("Delete selected")}</button>
     <button role="menuitem" disabled={!entryContext.canRename || !appActionEnabled("rename_entry")} title={renameSelectedDisabledReason()} onclick={() => void runEntryContextAction("rename")}><Icon name="repeat" size={15} />{actionLabel("Rename selected")}</button>
     <button role="menuitem" disabled={!appActionEnabled("move_entries")} title={moveSelectedDisabledReason()} onclick={() => void runEntryContextAction("move")}><Icon name="repeat" size={15} />{actionLabel("Move selected")}</button>
-    <button role="menuitem" disabled={!entryContext.path || !contextualAppActions({ path: entryContext.path, type: entryContext.isDir ? "dir" : "file" }).preview_entry} title={entryContext.path ? previewActionLabel(entryContext.path, entryContext.isDir ? "dir" : "file") : tr("gui.preview.select_one")} onclick={() => void runEntryContextAction("preview")}><Icon name={previewActionIcon(entryContext.path, entryContext.isDir ? "dir" : "file")} size={15} />{previewActionLabel(entryContext.path, entryContext.isDir ? "dir" : "file")}</button>
+    <button role="menuitem" disabled={!entryContext.path || !contextualAppActions({ path: entryContext.path, type }).preview_entry}
+      title={preview.disabledReason || previewLabel} onclick={() => void runEntryContextAction("preview")}>
+      <Icon name={preview.icon} size={15} />{previewLabel}
+    </button>
     <button role="menuitem" disabled={!appActionEnabled("test_archive")} title={currentArchive ? "" : openArchiveFirstLabel()} onclick={() => void runEntryContextAction("test")}><Icon name="shield-alert" size={15} />{actionLabel("Test archive")}</button>
   </div>
 {/if}
@@ -7399,7 +7235,7 @@
             aria-label={classicCommandAriaLabel(command[1])}
             onclick={() => handleClassicCommand(command[1])}
           >
-            <span><Icon name={command[1] === "View" ? previewActionIcon() : command[0]} size={23} /></span>
+            <span><Icon name={command[1] === "View" ? selectionPreview.icon : command[0]} size={23} /></span>
             <strong>{classicCommandDisplayLabel(command[1])}</strong>
           </button>
         {/each}

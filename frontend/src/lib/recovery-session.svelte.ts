@@ -372,7 +372,7 @@ export class RecoverySession {
         multiple: false,
         directory: false,
         ...(archive ? {} : { filters: [{ name: tr("gui.recovery.par2_files"), extensions: ["par2"] }] }),
-      });
+      }, isCurrent);
       if (!isCurrent()) return;
       const path = Array.isArray(selected) ? selected[0] : selected;
       if (typeof path !== "string") {
@@ -573,7 +573,7 @@ export class RecoverySession {
           defaultPath: pathDir(source),
           multiple: false,
           directory: true,
-        });
+        }, isCurrent);
         if (!isCurrent()) return;
         if (typeof selected === "string") {
           setPhase("checking");
@@ -583,7 +583,7 @@ export class RecoverySession {
       } else {
         dest = await this.ports.saveDialog(plan.operation, dialogs.save, {
           title: plan.title, defaultPath: plan.defaultPath, filters: plan.filters,
-        });
+        }, isCurrent);
         if (!isCurrent()) return;
       }
       if (!dest) {

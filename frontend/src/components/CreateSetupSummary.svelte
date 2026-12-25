@@ -1,28 +1,27 @@
 <script lang="ts">
   import Icon from "./Icon.svelte";
 
-  let { variant, ariaLabel, heading, items }: {
-    variant: "modern" | "classic";
-    ariaLabel: string;
-    heading: string;
-    items: Array<{ id: string; label: string; value: string; detail: string }>;
-  } = $props();
+  import { tFallback as tr } from "../lib/i18n.svelte";
+  import type { CreateWorkspaceProps } from "./CreateWorkspace.svelte";
+  import type { CreateOutputPreview } from "../lib/create-presentation";
+
+  let { variant, session, output }: CreateWorkspaceProps & { output: CreateOutputPreview } = $props();
+  let open = $state(false);
 </script>
 
-<details class="workspace-summary-disclosure" class:classic-create-summary-wrap={variant === "classic"}>
+<details bind:open class="workspace-summary-disclosure" class:classic-create-summary-wrap={variant === "classic"}>
   <summary>
-    <strong>{heading}</strong>
+    <strong>{tr("gui.create.setup.heading")}</strong>
     {#if variant === "modern"}<Icon name="chevron-down" size={16} class="create-advanced-chevron" />{/if}
   </summary>
-  <dl class="create-setup-summary create-setup-summary-grid" aria-label={ariaLabel}>
-    {#each items as item (item.id)}
-      <div class="create-setup-summary-item">
-        <dt>{item.label}</dt>
-        <dd>
-          <strong>{item.value}</strong>
-          <small>{item.detail}</small>
-        </dd>
-      </div>
-    {/each}
-  </dl>
+  {#if open}
+    <dl class="create-setup-summary-grid" aria-label={tr("gui.create.setup.aria")}>
+      {#each session.view.setupSummaryItems(output) as item}
+        <div class="create-setup-summary-item">
+          <dt>{item.label}</dt>
+          <dd><strong>{item.value}</strong><small>{item.detail}</small></dd>
+        </div>
+      {/each}
+    </dl>
+  {/if}
 </details>

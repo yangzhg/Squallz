@@ -2,11 +2,11 @@
   import { tick } from "svelte";
   import { tFallback as tr } from "../lib/i18n.svelte";
   import { desktopBasename, desktopDirname } from "../lib/desktop-path";
-  import type { CreateSession } from "../lib/create-session.svelte";
+  import type { CreateWorkspaceProps } from "./CreateWorkspace.svelte";
   import type { CreateSourceKind } from "../lib/create-sources";
   import Icon from "./Icon.svelte";
 
-  let { variant, session }: { variant: "modern" | "classic"; session: CreateSession } = $props();
+  let { variant, session }: CreateWorkspaceProps = $props();
   let selectedCount = $derived(session.selected.size);
   let allSelected = $derived(selectedCount > 0 && selectedCount === session.sources.length);
   let lockedReason = $derived(session.view.sourcesLockedReason());

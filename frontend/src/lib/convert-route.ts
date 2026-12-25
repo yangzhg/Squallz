@@ -1,4 +1,5 @@
 import type { ArchiveInfo, JobSpec } from "./ipc";
+import type { DialogModule, FilePicker } from "./native-dialog";
 
 export type ConvertWorkspaceVariant = "modern" | "classic";
 
@@ -40,12 +41,8 @@ export interface ConvertRouteBridge {
   tError: (error: unknown) => string;
   showNotice: (message: string) => void;
   ensurePreflightListener: () => Promise<void>;
-  getDialogModule: () => Promise<typeof import("@tauri-apps/plugin-dialog")>;
-  saveNativeDialog: (
-    kind: string,
-    save: typeof import("@tauri-apps/plugin-dialog")["save"],
-    options: NonNullable<Parameters<typeof import("@tauri-apps/plugin-dialog")["save"]>[0]>,
-  ) => Promise<string | null>;
+  getDialogModule: () => Promise<DialogModule>;
+  saveNativeDialog: FilePicker<"save">;
   submitJob: (spec: JobSpec) => Promise<number>;
   focusBlockingTaskIfAny: () => boolean;
   isJobSubmitBlocked: (error: unknown) => boolean;

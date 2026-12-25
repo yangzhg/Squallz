@@ -107,12 +107,12 @@ test("outside pointer dismissal leaves focus to the clicked control", () => {
 });
 
 function nativeDialogHarness(dialog = {}) {
-  const functions = selectFunctions(app, ["withNativeDialog", "openNativeDialog", "saveNativeDialog", "getDialogModule", "blockingModalVisible"]);
+  const functions = selectFunctions(app, ["filePanel", "withNativeDialog", "openNativeDialog", "saveNativeDialog", "getDialogModule", "blockingModalVisible"]);
   const questionEffect = app.statements.find((node) => ts.isExpressionStatement(node)
     && node.getText(app).startsWith("$effect(") && node.getText(app).includes("const questionTaskId"));
   assert.ok(questionEffect);
   const context = {
-    openDialogModulePromise: null,
+    openDialogModulePromise: null, platformKind: () => "linux",
     require: (name) => { assert.equal(name, "@tauri-apps/plugin-dialog"); return dialog; },
     nativeDialogCount: 0, taskWindowMode: false, macosSfxPublisherTask: null, editorVisible: false,
     archiveEditorVisible: () => context.editorVisible,
@@ -149,6 +149,31 @@ test("native open and save dialogs defer task questions until every dialog settl
   run.showQuestion();
   assert.equal(run.context.taskDialogTaskId, 21);
   assert.equal(run.context.rememberedFocus, 1);
+});
+
+test("macOS orders the parent window forward before open and save sheets, without activating other windows", async () => {
+  const capability = JSON.parse(readFileSync(new URL("../../../crates/squallz-gui/capabilities/default.json", import.meta.url)));
+  assert.ok(capability.windows.includes("main") && capability.permissions.includes("core:window:allow-show"));
+  const run = nativeDialogHarness();
+  const calls = [];
+  run.context.platformKind = () => "macos";
+  run.context.require = (name) => {
+    assert.equal(name, "@tauri-apps/api/window");
+    return { getCurrentWindow: () => ({ show: async () => {
+      assert.equal(run.api.blockingModalVisible(), true);
+      await Promise.resolve();
+      calls.push("show");
+    } }) };
+  };
+  const options = { directory: false, multiple: true };
+  await run.api.openNativeDialog("create.files", (input) => { calls.push(input); return null; }, options);
+  await run.api.saveNativeDialog("create.save-archive", () => { calls.push("save"); return null; }, {});
+  let current = true;
+  const stale = run.api.openNativeDialog("extract.destination", assert.fail, {}, () => current);
+  current = false;
+  assert.equal(await stale, null);
+  assert.deepEqual(calls, ["show", options, "show", "save", "show"]);
+  assert.equal(run.api.blockingModalVisible(), false);
 });
 
 test("native dialog failure releases its blocker and other modal forms defer questions", async () => {

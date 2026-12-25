@@ -104,6 +104,8 @@ const store = $state({
   info: null as ArchiveInfo | null,
   /** Breadcrumb segments below the archive name */
   dirs: [] as string[],
+  /** One verified parent row per depth, never a second copy of the listing. */
+  parentRows: [] as (number | null)[],
   total: 0,
   pages: new Map<number, EntryDto[]>(),
   loading: new Set<number>(),
@@ -196,11 +198,8 @@ export function loadedRows(): EntryDto[] {
 }
 
 export function findLoadedRow(path: string): EntryDto | null {
-  for (const rows of store.pages.values()) {
-    const row = rows.find((entry) => entry.path === path);
-    if (row) return row;
-  }
-  return null;
+  const index = loadedRowIndex(path);
+  return index === null ? null : rowAt(index);
 }
 
 export function loadedRowCount(): number {
@@ -383,6 +382,7 @@ async function performArchiveOpen(
     if (store.info) void ipc.closeArchive(store.info.id);
     store.info = info;
     store.dirs = view.dirs;
+    store.parentRows = [];
     if (!visibleWindow) {
       store.directorySort = null;
       store.searchSort = null;
@@ -576,6 +576,7 @@ export async function adoptOpenedArchive(info: ArchiveInfo, isCurrent: () => boo
   if (store.info && store.info.id !== info.id) void ipc.closeArchive(store.info.id).catch(() => undefined);
   store.info = info;
   store.dirs = [];
+  store.parentRows = [];
   cancelFilterReload();
   store.filter = "";
   store.filterPending = false;
@@ -621,6 +622,7 @@ export function closeArchive(): void {
   if (store.info) void ipc.closeArchive(store.info.id);
   store.info = null;
   store.dirs = [];
+  store.parentRows = [];
   cancelFilterReload();
   store.filter = "";
   store.filterPending = false;
@@ -993,44 +995,31 @@ export async function retryArchiveBrowse(): Promise<void> {
   await reload();
 }
 
-/** Enters a directory row. */
-export async function enterDir(name: string): Promise<void> {
-  await enterDirPath(`${currentPrefix()}${name}/`);
-}
-
-/** Enters a directory from an archive-wide search result. */
-export async function enterDirPath(path: string): Promise<void> {
+/** Open a listing and return the row to focus without implicitly selecting it. */
+export async function enterDirPath(path: string, reveal?: string): Promise<number> {
+  const dirs = path.replaceAll("\\", "/").split("/").filter(Boolean);
+  const depth = dirs.length;
+  const parent = store.dirs.slice(0, depth).join("/") === dirs.join("/") && depth < store.dirs.length;
+  const target = reveal ?? (parent ? store.dirs.slice(0, depth + 1).join("/") + "/" : null);
+  const hint = parent && !reveal ? store.parentRows[depth] : null;
+  if (depth === store.dirs.length + 1 && !store.filter.trim()) {
+    store.parentRows[depth - 1] = loadedRowIndex(dirs.join("/") + "/");
+  }
+  store.parentRows.length = depth;
   clearSelection();
-  store.dirs = path
-    .replaceAll("\\", "/")
-    .replace(/^\/+|\/+$/g, "")
-    .split("/")
-    .filter(Boolean);
+  store.dirs = dirs;
   cancelFilterReload();
   store.filter = "";
-  store.filterPending = false;
-  await reload();
-}
-
-/** Jumps to a breadcrumb level (`-1` = archive root). */
-export async function gotoBreadcrumb(level: number): Promise<void> {
-  clearSelection();
-  store.dirs = store.dirs.slice(0, level + 1);
-  cancelFilterReload();
-  store.filter = "";
-  store.filterPending = false;
-  await reload();
-}
-
-/** Goes one level up (Cmd+↑). */
-export async function goUp(): Promise<void> {
-  if (store.dirs.length === 0) return;
-  clearSelection();
-  store.dirs.pop();
-  cancelFilterReload();
-  store.filter = "";
-  store.filterPending = false;
-  await reload();
+  const listing = reload();
+  const generation = store.generation;
+  await listing;
+  if (!target || generation !== store.generation || store.browseError) return 0;
+  // A sort or refresh can invalidate a remembered position. Verify the path before using it.
+  const loaded = loadedRowIndex(target);
+  if (loaded !== null) return loaded;
+  if (hint == null) return 0;
+  await loadRowAt(hint);
+  return generation === store.generation ? loadedRowIndex(target, hint) ?? 0 : 0;
 }
 
 /** Sets the filter text with the 300 ms engine debounce. */
@@ -1059,13 +1048,13 @@ function cancelBackendSearch(generation: number): void {
 
 /* ---- Selection ---- */
 
-function selectionRowIndex(row: EntryDto, index?: number): number | null {
+function loadedRowIndex(path: string, index?: number): number | null {
   if (
     index !== undefined && Number.isInteger(index) && index >= 0 && index < store.total
-    && store.pages.get(Math.floor(index / PAGE_SIZE))?.[index % PAGE_SIZE]?.path === row.path
+    && store.pages.get(Math.floor(index / PAGE_SIZE))?.[index % PAGE_SIZE]?.path === path
   ) return index;
   for (const [pageNumber, rows] of store.pages) {
-    const offset = rows.findIndex((entry) => entry.path === row.path);
+    const offset = rows.findIndex((entry) => entry.path === path);
     if (offset >= 0) return pageNumber * PAGE_SIZE + offset;
   }
   return null;
@@ -1073,7 +1062,7 @@ function selectionRowIndex(row: EntryDto, index?: number): number | null {
 
 function anchorSelectionRow(row: EntryDto, index?: number): EntryDto | null {
   if (store.filterPending) return null;
-  const rowIndex = selectionRowIndex(row, index);
+  const rowIndex = loadedRowIndex(row.path, index);
   if (rowIndex === null) return null;
   const current = rowAt(rowIndex);
   if (!current) return null;
@@ -1131,7 +1120,7 @@ export async function selectRangeTo(
   onProgress?: (loaded: number, total: number) => void,
 ): Promise<RowSelectionResult> {
   if (store.filterPending) return "stale";
-  const target = selectionRowIndex(row, index);
+  const target = loadedRowIndex(row.path, index);
   if (target === null) return "stale";
   const anchor = store.selectionAnchor?.generation === store.generation
     ? store.selectionAnchor
@@ -1321,6 +1310,7 @@ export function installArchivePreview(
   installValidationArchiveCallCounters();
   store.info = info;
   store.dirs = options?.dirs ?? [];
+  store.parentRows = [];
   store.directorySort = null;
   store.searchSort = null;
   store.total = options?.total ?? rows.length;

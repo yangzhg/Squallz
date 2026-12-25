@@ -232,8 +232,9 @@ test(`restored ${state} creation chooses the destination again and checks source
   const run = await harness();
   const spec = taskSpec();
   await run.reviewTask({ id: 8, state, spec });
-  assert.match(run.create.view.outputPreview(), /Confirm location when starting.*\/output\/backup.zip/);
-  assert.equal(run.create.view.archivePreviewName(), "backup.zip");
+  assert.deepEqual(run.create.view.outputPreview(), {
+    name: "backup.zip", location: "Confirm location when starting · /output", path: "/output/backup.zip",
+  });
   await run.create.start(spec.inputs, "dialog");
   assert.deepEqual(run.calls.filter(([name]) => ["save", "inspect", "confirm", "plan", "space"].includes(name))
     .map(([name]) => name), ["save", "inspect", "confirm", "plan", "space", "space"]);
@@ -536,7 +537,7 @@ test("creation preserves literal file names in previews, preflight, queue histor
   const input = `/source/${name}`;
   const dest = `/output/${name}`;
   run.create.restoreTask(taskSpec({ inputs: [input], dest, split_size: null }));
-  assert.equal(run.create.view.outputPreview(), `Confirm location when starting · ${dest}`);
+  assert.deepEqual(run.create.view.outputPreview(), { name, location: "Confirm location when starting · /output", path: dest });
 
   let checkedPath;
   run.context.ipc.inspectCreateDestination = async (path, _split, requestId) => {
@@ -547,16 +548,18 @@ test("creation preserves literal file names in previews, preflight, queue histor
   const preparing = run.create.start([input], "dialog");
   await waitFor(reached, "source scan");
   assert.equal(checkedPath, `Current · ${dest}`);
+  assert.equal(run.create.view.destinationPreflightDetail(), `Destination · ${dest}`);
   run.create.preflight.applyEvent({ request_id: run.create.preflight.state.requestId, phase: "source", current: input });
   assert.equal(run.create.view.preflightCurrentDetail(), `Current · ${input}`);
   blocked.resolve(blocked.value);
   await preparing;
-  assert.equal(run.create.view.destinationPreflightDetail(), `Destination · ${dest}`);
+  assert.equal(run.create.view.destinationPreflightDetail(), "", "the review now shows the full output path");
   await run.create.confirm();
+  assert.equal(run.create.view.outputPreview().path, undefined, "the queued job is separate from the next draft");
   assert.equal(operationHistory()[0].detail, `${name} · Custom · 512 B input`);
 
   run.create.appendSources([input], "file");
-  assert.equal(run.create.view.outputPreview(), `Choose location when starting · ${name}`);
+  assert.deepEqual(run.create.view.outputPreview(), { name, location: "Choose a name and folder before creating." });
   run.create.removeSource(input);
   assert.equal(run.calls.findLast(([kind]) => kind === "notice")[1], `${name} removed from the source list`);
 });
@@ -880,13 +883,114 @@ async function workspaceRenderer() {
   return (run, variant) => render(CreateWorkspace, { props: { variant, session: run.create } }).body;
 }
 
+test("both create layouts show one location choice next to the current output without opening the setup summary", async () => {
+  const { run } = await creationPreparation();
+  const render = await workspaceRenderer();
+  const create = run.create;
+  const originalSummary = create.view.setupSummaryItems;
+  create.view.setupSummaryItems = () => assert.fail("closed summary should not compute a preset snapshot");
+  for (const variant of ["modern", "classic"]) {
+    const body = render(run, variant);
+    const bar = body.match(/<footer[^>]*workspace-action-bar[\s\S]*?<\/footer>/)?.[0];
+    assert.equal(body.match(/id="create-output-preview"/g)?.length, 1);
+    assert.match(bar, /<select[^>]*aria-describedby="create-output-preview"/);
+    assert.match(bar, /<strong>backup\.zip<\/strong>\s*<small>Confirm location when starting · \/output<\/small>/);
+    for (const base of ["ask", "source_parent", "default_directory"]) {
+      assert.match(bar, new RegExp(`<option value="${base}"`));
+    }
+  }
+  create.view.setupSummaryItems = originalSummary;
+  create.edit({ kind: "destinationBase", value: "default_directory" });
+  assert.match(create.view.outputPreview().location, /No default folder/);
+  const read = create.port.read;
+  create.port.read = () => ({ ...read(), defaultDirectory: "/chosen" });
+  assert.equal(create.view.outputPreview().path, "/chosen/archive.zip");
+  create.chooseFormat("7z");
+  assert.equal(create.view.outputPreview().path, "/chosen/archive.7z");
+  assert.match(render(run, "modern"), /<strong>archive\.7z<\/strong>\s*<small>\/chosen<\/small>/);
+});
+
+test("each preflight and review uses one snapshot for its heading, checks and actions", async () => {
+  const { run: { create } } = await creationPreparation();
+  await create.review();
+  const snapshot = create.preflight.state;
+  let reads = 0;
+  Object.defineProperty(create.preflight, "state", { get() { reads++; return snapshot; } });
+  const status = create.view.preflightStatus("classic");
+  assert.equal(reads, 1);
+  assert.deepEqual(status.steps.map((step) => step.state), ["ready", "ready", "ready"]);
+  assert.equal(status.actionLabel, "");
+  const review = create.view.review("modern");
+  assert.equal(reads, 2);
+  assert.equal(review.outputName, snapshot.plan.primary_output);
+  assert.ok(review.items.some((item) => item.id === "workspace"));
+});
+
+test("manual names and automatic collision renames replace the suggested output through review", async () => {
+  const render = await workspaceRenderer();
+  for (const automaticDestination of [false, true]) {
+    const { run, reached, blocked } = await creationPreparation({
+      automaticDestination, stop: automaticDestination ? "plan" : "inspection",
+    });
+    const { create, context } = run;
+    const suggested = create.view.outputPreview();
+    const path = automaticDestination ? "/original/archive (2).zip" : "/chosen/周末计划.zip";
+    if (automaticDestination) context.ipc.uniqueCreateDestination = async () => path;
+    else context.saveNativeDialog = async () => path;
+    const preparing = create.review();
+    await waitFor(reached, "resolved output");
+    assert.equal(create.view.outputPreview().path, path);
+    blocked.resolve(blocked.value);
+    await preparing;
+    const output = create.view.outputPreview();
+    assert.equal(output.path, path);
+    assert.equal(`${output.location}/${output.name}`, path);
+    assert.ok(create.view.setupSummaryItems(output).some((item) => item.value === path));
+    for (const variant of ["modern", "classic"]) {
+      const body = render(run, variant);
+      assert.equal(body.split(path).length, 2, "only the confirmation card shows the destination");
+      assert.ok(!body.includes(suggested.name));
+      assert.doesNotMatch(body, /create-output-preview|Confirm location when starting|Choose a name and folder/);
+    }
+    create.cancelReview();
+    assert.deepEqual(create.view.outputPreview(), suggested);
+  }
+});
+
+test("the setup summary follows the planned primary volume, not the requested base name", async () => {
+  const { run, plan } = await creationPreparation();
+  run.create.restoreTask(taskSpec({ split_mode: "generic" }));
+  run.context.ipc.planCreate = async (spec) => ({ ...plan(spec), primary_output: `${spec.dest}.001` });
+  await run.create.review();
+  const output = run.create.view.outputPreview();
+  assert.equal(output.path, "/output/backup.zip.001");
+  assert.equal(output.path, run.create.view.review("classic").outputName);
+  assert.ok(run.create.view.setupSummaryItems(output).some((item) => item.value === output.path));
+});
+
+test("password validation marks only the field that needs attention", async () => {
+  const { run } = await creationPreparation();
+  const render = await workspaceRenderer();
+  const invalidField = (variant) => [...render(run, variant).matchAll(/<input[^>]*aria-invalid="true"[^>]*>/g)]
+    .map(([input]) => input.match(/id="([^"]+)"/)?.[1]);
+  run.create.edit({ kind: "encryptionEnabled", value: true });
+  assert.equal(run.create.captureRun(), null);
+  assert.deepEqual(invalidField("modern"), ["modern-create-password-value"]);
+  run.create.edit({ kind: "password", value: "sample" });
+  assert.equal(run.create.captureRun(), null);
+  assert.deepEqual(invalidField("classic"), ["classic-create-password-confirm"]);
+  run.create.edit({ kind: "passwordConfirmation", value: "sample" });
+  assert.deepEqual(invalidField("modern"), []);
+});
+
 test("a mixed-folder preview matches the save dialog and selection only controls removal", async () => {
   const { run } = await creationPreparation({ automaticDestination: true });
   const create = run.create;
-  assert.equal(create.view.outputPreview(), "/original/archive.zip");
+  assert.deepEqual(create.view.outputPreview(), { name: "archive.zip", location: "/original", path: "/original/archive.zip" });
   create.appendSources(["/elsewhere/report.txt"], "file");
   create.toggleSelection("/elsewhere/report.txt");
-  assert.match(create.view.outputPreview(), /different folders.*archive\.zip/);
+  assert.equal(create.view.outputPreview().name, "archive.zip");
+  assert.match(create.view.outputPreview().location, /different folders/);
   await create.review();
   assert.ok(run.calls.some(([kind]) => kind === "save"));
   assert.deepEqual(create.preflight.state.pending.spec.inputs, [...taskSpec().inputs, "/elsewhere/report.txt"]);
@@ -972,6 +1076,7 @@ test("same-page creation completes all checks, cancels cleanly and retains an in
   for (const variant of ["modern", "classic"]) {
     const body = workspaceBody(run, variant);
     assert.match(body, /create-plan-review/);
+    assert.doesNotMatch(body, /create-output-preview|workspace-action-bar/);
     assert.doesNotMatch(body, /create-preflight-action|Reading current output again|Rechecking the current output/);
     if (variant === "modern") assert.doesNotMatch(body, /create-preflight-status/);
   }
@@ -1006,6 +1111,7 @@ test("same-page creation completes all checks, cancels cleanly and retains an in
   assert.equal(run.create.sources.length, 0);
   for (const variant of ["modern", "classic"]) {
     const emptyWorkspace = workspaceBody(run, variant);
+    assert.match(emptyWorkspace, /<select[^>]*aria-describedby="create-output-preview"/);
     assert.match(primaryButton(emptyWorkspace), /Add files/);
     assert.doesNotMatch(primaryButton(emptyWorkspace), /\bdisabled\b/);
     assert.doesNotMatch(emptyWorkspace, /workspace-action-bar/);
@@ -1043,7 +1149,7 @@ test("same-page creation completes all checks, cancels cleanly and retains an in
     assert.doesNotMatch(button, /\bdisabled\b/);
     assert.match(button, /aria-busy="false"/);
   }
-  await rechecking.run.create.view.surface("modern").preflight.onAction();
+  await rechecking.run.create.view.preflightStatus("modern").onAction();
   assert.equal(rechecking.run.create.preflight.state.cancelPending, true);
   assert.equal(rechecking.run.calls.findLast(([name]) => name === "cancel-inspection")[1], requestId);
   for (const variant of ["modern", "classic"]) {
@@ -1067,6 +1173,7 @@ test("same-page creation completes all checks, cancels cleanly and retains an in
   cancelled.blocked.resolve(cancelled.blocked.value);
   await checking;
   assert.equal(cancelled.run.create.preflight.state.phase, "cancelled");
+  assert.equal(cancelled.run.create.preflight.state.destination, null);
   assert.equal(cancelled.run.create.preflight.state.owner, null);
   assert.equal(cancelled.run.create.preflight.state.pending, null);
   assert.equal(cancelled.run.create.preflight.state.requestId, null);

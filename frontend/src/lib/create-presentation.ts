@@ -4,19 +4,20 @@ import {
   createFormats, createFormatIds, createProfileIds,
   type CreateFormatId, type CreateProfileId,
 } from "./ui-model";
-import { desktopBasename } from "./desktop-path";
+import { desktopBasename, desktopDirname } from "./desktop-path";
 import { formatBytes } from "./format";
 import { createContentPolicyLabel, createArchivePresetSummary, presetSqzInnerFormatLabel } from "./archive-option-labels";
 import { archivePresetDisplayName } from "./archive-presets.svelte";
 import type { CreateDraftIssue } from "./create-options-draft.svelte";
-import { commonCreateSourceParent, type CreatePreflightStage } from "./create-preflight.svelte";
+import { commonCreateSourceParent, type CreatePreflightStage, type CreatePreflightState } from "./create-preflight.svelte";
 import type { CreateSourceKind } from "./create-sources";
-import type { CreateContentPolicy } from "./ipc";
+import type { CreateCompletionAction, PostSuccessAction } from "./ipc";
 import type { CreateWorkspaceVariant } from "../components/CreateWorkspace.svelte";
 import type { CreateSession } from "./create-session.svelte";
+type CheckStage = Exclude<CreatePreflightStage, "submit">;
 type CreatePreflightStepState = "pending" | "active" | "ready" | "blocked" | "cancelled";
+export type CreateOutputPreview = { name: string; location: string; path?: string };
 const presetSqzInnerFormats = ["sqz", "zip", "tar", "7z", "zstd"] as const;
-const archiveName = (base: string, extension: string) => `${base}.${extension}`;
 const labelWithDisabledReason = (label: string, reason: string) => reason ? `${label} · ${reason}` : label;
 
 /** Derived labels and component props; all mutations stay in the shared session. */
@@ -59,88 +60,47 @@ export class CreatePresentation {
     return restriction ? this.issue(restriction === "sfx" ? "completion_sfx" : "completion_split") : "";
   };
 
-  sfxOutputLabel = (): string => {
-    if (this.session.capability.target === "macos") return tr("gui.create.sfx_macos_output");
-    if (this.session.capability.target === "windows") return tr("gui.create.sfx_windows_output");
-    return tr("gui.create.sfx_linux_output");
-  };
+  sfxOutputLabel = () => tr(`gui.create.sfx_${this.session.capability.target}_output`);
 
-  sfxTargetLabel = (): string => {
-    if (this.session.capability.target === "macos") return tr("gui.create.sfx_target_macos");
-    if (this.session.capability.target === "windows") return tr("gui.create.sfx_target_windows");
-    return tr("gui.create.sfx_target_linux");
-  };
+  sfxSummary = () => this.session.options.state.sfxEnabled
+    ? tr("gui.create.sfx_summary_enabled")
+    : tr("gui.create.sfx_summary_disabled");
 
-  sfxSummary = (): string => {
-    return this.session.options.state.sfxEnabled
-      ? tr("gui.create.sfx_summary_enabled")
-      : tr("gui.create.sfx_summary_disabled");
-  };
+  sfxUnavailableMessage = () => this.session.capability.status === "invalid"
+    ? tr("gui.create.sfx_template_invalid")
+    : tr("gui.create.sfx_template_unavailable");
 
-  sfxSigningWarning = (): string => {
-    if (this.session.capability.target === "macos") {
-      return tr("gui.create.sfx_signing_macos");
+  outputPreview = (): CreateOutputPreview => {
+    const { options, capability, port, sources, preflight } = this.session;
+    const { destinationBase, format } = options.state;
+    const extension = options.outputExtension(capability.extension);
+    const resolved = preflight.outputPath;
+    const path = resolved ?? (destinationBase === "ask" ? this.session.suggestedOutputPath(format, extension) : null);
+    if (path) {
+      const folder = desktopDirname(path, port.platform());
+      return { name: desktopBasename(path, port.platform()), path,
+        location: resolved ? folder : tr("gui.create.output.preview_confirm", { path: folder }) };
     }
-    if (this.session.capability.target === "windows") {
-      return tr("gui.create.sfx_signing_windows");
+    const name = `${this.session.outputBase()}.${extension}`;
+    if (destinationBase === "ask") return { name, location: tr("gui.create.output.destination.ask_detail") };
+    if (destinationBase === "source_parent" && !sources.length) {
+      return { name, location: tr("gui.create.output.destination.source_parent_detail") };
     }
-    return tr("gui.create.sfx_signing_linux");
-  };
-
-  sfxUnavailableMessage = (): string => {
-    if (this.session.capability.status === "invalid") {
-      return tr(
-        "gui.create.sfx_template_invalid",
-      );
-    }
-    return tr("gui.create.sfx_template_unavailable");
-  };
-
-  archivePreviewName = (base = this.session.outputBase()): string => {
-    const extension = this.session.options.outputExtension(this.session.capability.extension);
-    const suggested = this.session.options.state.destinationBase === "ask" ? this.session.suggestedOutputPath(this.session.options.state.format, extension) : null;
-    return suggested ? desktopBasename(suggested, this.session.port.platform()) : archiveName(base, extension);
-  };
-
-  outputPreview = (base = this.session.outputBase()): string => {
-    const name = this.archivePreviewName(base);
-    if (this.session.options.state.destinationBase === "ask") {
-      const suggested = this.session.suggestedOutputPath(this.session.options.state.format, this.session.options.outputExtension(this.session.capability.extension));
-      if (suggested) {
-        return tr("gui.create.output.preview_confirm", { path: suggested });
-      }
-      return tr("gui.create.output.preview_ask", { name });
-    }
-    if (this.session.options.state.destinationBase === "default_directory") {
-      const folder = this.session.port.read().defaultDirectory;
-      return folder
-        ? this.session.joinFolder(folder, name)
-        : tr("gui.create.output.preview_default_missing");
-    }
-    if (!this.session.sources.length) return tr("gui.create.output.preview_source_parent", { name });
-    const parent = commonCreateSourceParent(this.session.inputs, this.session.port.platform());
-    return parent ? this.session.joinFolder(parent, name) : tr("gui.create.output.preview_mixed_folders", { name });
-  };
-
-  formatDisabledReason = (formatId: CreateFormatId): string => {
-    const lockedReason = this.optionsLockedReason();
-    if (lockedReason) return lockedReason;
-    return this.session.options.state.sfxEnabled && formatId !== "zip"
-      ? tr("gui.create.sfx_zip_only")
-      : "";
+    const folder = destinationBase === "source_parent"
+      ? commonCreateSourceParent(this.session.inputs, port.platform())
+      : port.read().defaultDirectory;
+    if (folder) return { name, location: folder, path: this.session.joinFolder(folder, name) };
+    return { name, location: destinationBase === "source_parent"
+      ? tr("gui.create.output.preview_mixed_folders")
+      : tr("gui.create.output.destination.default_directory_missing") };
   };
 
   methodLabel = (): string => {
-    if (this.session.options.state.format === "wim") return this.formatMethod();
-    if (this.session.options.state.format === "sqz") {
-      return tr("gui.create.method_profile")
-        .replace("{method}", this.formatMethod())
-        .replace("{profile}", this.profileLabel(this.session.options.state.profile));
-    }
-    return tr("gui.create.method_level_profile")
-      .replace("{method}", this.formatMethod())
-      .replace("{level}", String(this.session.options.compressionLevel))
-      .replace("{profile}", this.profileLabel(this.session.options.state.profile));
+    const { state, compressionLevel } = this.session.options;
+    const method = this.formatMethod();
+    if (state.format === "wim") return method;
+    return tr(state.format === "sqz" ? "gui.create.method_profile" : "gui.create.method_level_profile",
+      { method, level: compressionLevel, profile: this.profileLabel(state.profile) });
   };
 
   splitCapability = (): string => {
@@ -223,50 +183,32 @@ export class CreatePresentation {
       : "";
   };
 
-  preflightPhaseLabel = (): string => {
-    const preflight = this.session.preflight.state;
-    switch (preflight.phase) {
-      case "selecting":
-        return tr("gui.create.waiting_source_picker");
-      case "measuring":
-        return tr("gui.create.measuring_source_bytes");
-      case "checkingTemp":
-        return tr("gui.create.checking_temp_workspace");
-      case "choosingDest":
-        if (preflight.requestKind === "destination") {
-          return preflight.cancelPending
-            ? tr("gui.create.cancelling_destination_check")
-            : tr("gui.create.checking_existing_destination");
-        }
-        return preflight.current
-          || tr("gui.create.waiting_destination");
-      case "checkingDest":
-        return tr("gui.create.checking_destination_disk_short");
-      case "reviewing":
-        return tr("gui.create.ready_for_review");
-      case "submitting":
-        if (preflight.requestKind === "destination") {
-          return preflight.cancelPending
-            ? tr("gui.create.cancelling_destination_check")
-            : tr("gui.create.rechecking_existing_destination");
-        }
-        if (preflight.current) return preflight.current;
-        return preflight.creatingSfx
-          ? tr("gui.create.submitting_sfx_job")
-          : tr("gui.create.submitting_archive_job");
-      case "ready":
-        return tr("gui.create.preflight_ready");
-      case "cancelled":
-        return tr("gui.create.preflight_cancelled");
-      case "blocked":
-        return tr("gui.create.preflight_blocked");
-      case "idle":
-        return tr("gui.create.preflight_pending");
+  private preflightPhaseLabel(preflight: CreatePreflightState): string {
+    const { phase, current, requestKind, cancelPending, creatingSfx } = preflight;
+    if (phase === "choosingDest" || phase === "submitting") {
+      if (requestKind === "destination") {
+        if (cancelPending) return tr("gui.create.cancelling_destination_check");
+        return phase === "choosingDest" ? tr("gui.create.checking_existing_destination")
+          : tr("gui.create.rechecking_existing_destination");
+      }
+      if (current) return current;
+      if (phase === "choosingDest") return tr("gui.create.waiting_destination");
+      return creatingSfx ? tr("gui.create.submitting_sfx_job") : tr("gui.create.submitting_archive_job");
     }
-  };
+    return tr({
+      selecting: "gui.create.waiting_source_picker",
+      measuring: "gui.create.measuring_source_bytes",
+      checkingTemp: "gui.create.checking_temp_workspace",
+      checkingDest: "gui.create.checking_destination_disk_short",
+      reviewing: "gui.create.ready_for_review",
+      ready: "gui.create.preflight_ready",
+      cancelled: "gui.create.preflight_cancelled",
+      blocked: "gui.create.preflight_blocked",
+      idle: "gui.create.preflight_pending",
+    }[phase]);
+  }
 
-  preflightStepState = (stage: Exclude<CreatePreflightStage, "submit">): CreatePreflightStepState => {
-    const preflight = this.session.preflight.state;
+  private preflightStepState(preflight: CreatePreflightState, stage: CheckStage): CreatePreflightStepState {
     if (preflight.issueStage === stage) {
       return preflight.phase === "cancelled" ? "cancelled" : "blocked";
     }
@@ -289,74 +231,34 @@ export class CreatePresentation {
     ) return "active";
     if (preflight.destinationDisk) return preflight.destinationDisk.ok ? "ready" : "blocked";
     return "pending";
+  }
+
+  preflightCurrentDetail = ({ phase, current } = this.session.preflight.state): string =>
+    phase === "measuring" && current ? tr("gui.create.scanning_current_item", { path: current }) : "";
+
+  destinationPreflightDetail = ({ requestKind, current, destination, pending } = this.session.preflight.state): string => {
+    if (requestKind === "destination" && current) return tr("gui.create.destination_check_current", { path: current });
+    return destination && !pending ? tr("gui.create.destination_path_checked", { path: destination }) : "";
   };
 
-  preflightStepStateLabel = (state: CreatePreflightStepState): string => {
-    if (state === "active") return tr("gui.create.preflight_stage_active");
-    if (state === "ready") return tr("gui.create.preflight_stage_ready");
-    if (state === "blocked") return tr("gui.create.preflight_stage_blocked");
-    if (state === "cancelled") return tr("gui.create.preflight_stage_cancelled");
-    return tr("gui.create.preflight_stage_pending");
-  };
-
-  preflightCurrentDetail = (): string => {
-    if (this.session.preflight.state.phase !== "measuring" || !this.session.preflight.state.current) return "";
-    return tr("gui.create.scanning_current_item", { path: this.session.preflight.state.current });
-  };
-
-  destinationPreflightDetail = (): string => {
-    if (this.session.preflight.state.requestKind === "destination" && this.session.preflight.state.current) {
-      return tr("gui.create.destination_check_current", { path: this.session.preflight.state.current });
-    }
-    return this.session.preflight.state.destination
-      ? tr("gui.create.destination_path_checked", { path: this.session.preflight.state.destination })
-      : "";
-  };
-
-  destinationInspectionCancelLabel = (): string => {
-    return this.session.preflight.state.cancelPending
-      ? tr("gui.create.cancelling_destination_check")
-      : tr("gui.create.cancel_destination_check");
-  };
-
-  preflightStageIssueSummary = (stage: Exclude<CreatePreflightStage, "submit">): string | null => {
-    if (this.session.preflight.state.issueStage !== stage) return null;
-    return this.session.preflight.state.phase === "cancelled"
+  private preflightStageIssueSummary(preflight: CreatePreflightState, stage: CheckStage): string | null {
+    if (preflight.issueStage !== stage) return null;
+    return preflight.phase === "cancelled"
       ? tr("gui.create.preflight_stage_cancelled_summary")
       : tr("gui.create.preflight_stage_blocked_summary");
-  };
+  }
 
-  preflightSteps = () => {
-    const sourceState = this.preflightStepState("source");
-    const tempState = this.preflightStepState("temp");
-    const destinationState = this.preflightStepState("destination");
+  private preflightSteps(preflight: CreatePreflightState) {
+    const step = (id: CheckStage, label: string, summary: string, detail = "") => {
+      const state = this.preflightStepState(preflight, id);
+      return { id, label, summary, detail, state, stateLabel: tr(`gui.create.preflight_stage_${state}`) };
+    };
     return [
-      {
-        id: "source",
-        label: tr("gui.create.input_preflight"),
-        summary: this.estimateStatusbar(),
-        detail: this.preflightCurrentDetail(),
-        state: sourceState,
-        stateLabel: this.preflightStepStateLabel(sourceState),
-      },
-      {
-        id: "temp",
-        label: tr("gui.create.temp_preflight"),
-        summary: this.tempPreflightStatusbar(),
-        detail: "",
-        state: tempState,
-        stateLabel: this.preflightStepStateLabel(tempState),
-      },
-      {
-        id: "destination",
-        label: tr("gui.create.disk_preflight"),
-        summary: this.diskPreflightStatusbar(),
-        detail: this.destinationPreflightDetail(),
-        state: destinationState,
-        stateLabel: this.preflightStepStateLabel(destinationState),
-      },
+      step("source", tr("gui.create.input_preflight"), this.estimateStatusbar(preflight), this.preflightCurrentDetail(preflight)),
+      step("temp", tr("gui.create.temp_preflight"), this.tempPreflightStatusbar(preflight)),
+      step("destination", tr("gui.create.disk_preflight"), this.diskPreflightStatusbar(preflight), this.destinationPreflightDetail(preflight)),
     ];
-  };
+  }
 
   volumePreview = (): string => {
     const splitSize = this.session.options.splitSize;
@@ -364,108 +266,74 @@ export class CreatePresentation {
       return tr("gui.create.single_archive_summary");
     }
     const size = formatBytes(splitSize);
-    if (!this.session.preflight.state.plan) {
+    const { plan } = this.session.preflight.state;
+    if (!plan) {
       const nativeWim = this.session.options.state.splitMode === "native" && this.session.options.state.format === "wim";
       const key = nativeWim
         ? "gui.create.native_split_wim_summary_pending"
         : this.session.options.state.splitMode === "native"
           ? "gui.create.native_split_summary_pending"
           : "gui.create.split_summary_pending";
-      return tr(key)
-        .replace("{size}", size);
+      return tr(key, { size });
     }
-    const count = Math.max(1, Math.trunc(this.session.preflight.state.plan.split_volume_count_budget ?? 1));
-    return tr("gui.create.volume_output_budget_guide")
-      .replace("{size}", size)
-      .replace("{count}", String(count));
+    const count = Math.max(1, Math.trunc(plan.split_volume_count_budget ?? 1));
+    return tr("gui.create.volume_output_budget_guide", { size, count });
   };
 
-  setupPresetLabel = (): string => {
-    const selected = this.session.port.presets().selected("create");
-    return selected
-      ? archivePresetDisplayName(selected)
-      : tr("gui.create.setup.custom");
+  completionLabel = (action: CreateCompletionAction): string => {
+    if (action === "reveal_output") return tr("gui.create.output.completion.reveal", { fileManager: this.session.port.fileManager() });
+    return action === "open_in_squallz" ? tr("gui.create.output.completion.open") : tr("gui.create.output.completion.none");
   };
 
-  completionSummaryLabel = (): string => {
-    if (this.session.options.state.completion === "reveal_output") {
-      return tr("gui.create.output.completion.reveal")
-        .replace("{fileManager}", this.session.port.fileManager());
-    }
-    if (this.session.options.state.completion === "open_in_squallz") {
-      return tr("gui.create.output.completion.open");
-    }
-    return tr("gui.create.output.completion.none");
-  };
+  sourceHandlingLabel = (action: PostSuccessAction) => action === "trash_source"
+    ? tr("gui.create.output.source.trash", { trash: this.session.port.trashName() })
+    : tr("gui.create.output.source.keep");
 
-  sourceHandlingSummaryLabel = (): string => {
-    return this.session.options.state.postSuccess === "trash_source"
-      ? tr("gui.create.output.source.trash").replace("{trash}", this.session.port.trashName())
-      : tr("gui.create.output.source.keep");
-  };
-
-  integritySummaryLabel = (): string => {
-    return this.session.options.effectiveTestAfterCreate
-      ? tr("gui.create.output.integrity.enabled_summary")
-      : tr("gui.create.output.integrity.disabled_summary");
+  completionSummary = (compact = false): string => {
+    const { state, effectiveTestAfterCreate } = this.session.options;
+    return [
+      (!compact || state.completion !== "none") && this.completionLabel(state.completion),
+      effectiveTestAfterCreate ? tr("gui.create.output.integrity.enabled_summary")
+        : !compact && tr("gui.create.output.integrity.disabled_summary"),
+      this.sourceHandlingLabel(state.postSuccess),
+    ].filter(Boolean).join(" · ");
   };
 
   protectionSummaryLabel = (): string => {
-    if (this.session.options.state.password.length > 0 && this.session.options.state.encryptNames) {
-      return tr("gui.create.setup.password_and_names");
-    }
-    if (this.session.options.state.password.length > 0) {
-      return tr("gui.create.setup.password_on");
-    }
-    if (this.session.options.state.encryptionEnabled) {
-      return tr("gui.create.setup.password_required");
-    }
-    return tr("gui.create.setup.no_password");
+    const { password, encryptNames, encryptionEnabled } = this.session.options.state;
+    if (password) return encryptNames ? tr("gui.create.setup.password_and_names") : tr("gui.create.setup.password_on");
+    return encryptionEnabled ? tr("gui.create.setup.password_required") : tr("gui.create.setup.no_password");
   };
 
-  setupSummaryItems = (preview: string) => {
-    const outputValue = this.session.options.state.sfxEnabled
-      ? this.sfxOutputLabel()
-      : this.session.formatData.label;
-    const outputDetail = this.session.options.state.sfxEnabled ? this.sfxSummary() : this.methodLabel();
+  setupSummaryItems = (output: CreateOutputPreview) => {
+    const { state } = this.session.options;
+    const preset = this.session.port.presets().selected("create");
     return [
       {
-        id: "preset",
         label: tr("gui.create.setup.preset"),
-        value: this.setupPresetLabel(),
+        value: preset ? archivePresetDisplayName(preset) : tr("gui.create.setup.custom"),
         detail: createArchivePresetSummary(this.session.options.snapshotPreset()),
       },
       {
-        id: "artifact",
         label: tr("gui.create.setup.artifact"),
-        value: outputValue,
-        detail: outputDetail,
+        value: state.sfxEnabled ? this.sfxOutputLabel() : this.session.formatData.label,
+        detail: state.sfxEnabled ? this.sfxSummary() : this.methodLabel(),
       },
       {
-        id: "destination",
         label: tr("gui.create.setup.destination"),
-        value: preview,
-        detail: tr(
-          "gui.create.setup.afterwards_with_integrity",
-        )
-          .replace("{completion}", this.completionSummaryLabel())
-          .replace("{sources}", this.sourceHandlingSummaryLabel())
-          .replace("{integrity}", this.integritySummaryLabel()),
+        value: output.path ?? `${output.name} · ${output.location}`,
+        detail: this.completionSummary(),
       },
       {
-        id: "protection",
         label: tr("gui.create.setup.protection"),
         value: this.protectionSummaryLabel(),
-        detail: tr("gui.create.setup.volume_and_content")
-          .replace("{volumes}", this.volumePreview())
-          .replace("{content}", createContentPolicyLabel(this.session.options.state.contentPolicy)),
+        detail: tr("gui.create.setup.volume_and_content",
+          { volumes: this.volumePreview(), content: createContentPolicyLabel(state.contentPolicy) }),
       },
     ];
   };
 
-  planLayoutSummary = (): string => {
-    const pending = this.session.preflight.state.pending;
-    const plan = this.session.preflight.state.plan;
+  private planLayoutSummary({ pending, plan }: CreatePreflightState): string {
     if (!pending || !plan) return "";
     if (pending.creatingSfx) return pending.artifactLabel;
     const count = plan.split_volume_count_budget;
@@ -478,10 +346,10 @@ export class CreatePresentation {
         : volumeSummary;
     }
     return tr("gui.create.review.single_file");
-  };
+  }
 
-  planReviewItems = () => {
-    const plan = this.session.preflight.state.plan;
+  private planReviewItems(preflight: CreatePreflightState) {
+    const { plan } = preflight;
     if (!plan) return [];
     const workspace = plan.system_temp_budget_bytes > 0
       ? tr("gui.create.review.workspace_split")
@@ -509,7 +377,7 @@ export class CreatePresentation {
       {
         id: "layout",
         label: tr("gui.create.review.layout"),
-        value: this.planLayoutSummary(),
+        value: this.planLayoutSummary(preflight),
       },
       {
         id: "budget",
@@ -522,171 +390,84 @@ export class CreatePresentation {
         value: workspace,
       },
     ];
-  };
+  }
 
-  surface = (variant: CreateWorkspaceVariant) => {
-    const preflight = this.session.preflight.state;
-    const preflightBusy = this.session.preflight.busy();
-    const lockedReason = this.optionsLockedReason();
-    const outputPreview = this.outputPreview();
+  choices = () => {
     const state = this.session.options.state;
-    function choice(id: string, label: string, selected: string, onSelect: () => void, reason = lockedReason, hint = "") {
+    const locked = this.optionsLockedReason();
+    function choice(id: string, label: string, selected: string, onSelect: () => void, reason = locked, hint = "") {
       return {
         id, label, onSelect, selected: selected === id, disabled: Boolean(reason),
         title: reason || hint, ariaLabel: labelWithDisabledReason(label, reason),
       };
     }
-    const review = preflight.pending && preflight.plan
-      ? {
-          variant,
-          ariaLabel: tr("gui.create.review.aria"),
-          eyebrow: tr("gui.create.review.eyebrow"),
-          heading: tr("gui.create.review.heading"),
-          description: preflight.issue || tr("gui.create.review.description"),
-          outputName: preflight.plan.primary_output,
-          items: this.planReviewItems(),
-          confirmLabel: this.planConfirmLabel(),
-          cancelLabel: tr("gui.create.review.cancel"),
-          busy: preflight.phase === "submitting",
-          onConfirm: () => void this.session.confirm(),
-          onCancel: this.session.cancelReview,
-        }
-      : null;
-
     return {
-      tr,
-      onReady: () => {
-        if (this.session.port.primaryFocusPending()) this.session.port.focusPrimary();
-      },
       profiles: createProfileIds.map((id) =>
         choice(id, this.profileLabel(id), state.profile, () => this.session.chooseProfile(id))),
       formats: createFormatIds.map((id) =>
         choice(id, createFormats[id].label, state.format, () => this.session.chooseFormat(id),
-          this.formatDisabledReason(id), this.formatNoteFor(id))),
-      formatNote: this.formatNoteFor(),
-      sqzPayload: state.format === "sqz"
-        ? {
-            label: tr("gui.presets.sqz_inner_format"),
-            options: presetSqzInnerFormats.map((id) =>
-              choice(id, presetSqzInnerFormatLabel(id), state.sqzInnerFormat,
-                () => this.session.edit({ kind: "sqzInnerFormat", value: id }))),
-          }
-        : null,
-      compression: {
-        level: this.session.options.compressionLevel,
-        detail: this.profileDetail(state.profile),
-        method: this.methodLabel(),
-        custom: state.profile === "custom"
-          ? {
-              value: state.invalidLevelInput ?? state.customLevel,
-              error: this.session.options.levelIssue ? this.issue(this.session.options.levelIssue) : "",
-              disabled: preflightBusy,
-              title: lockedReason,
-              rangeAriaLabel: labelWithDisabledReason(
-                variant === "classic"
-                  ? tr("gui.create.classic_custom_compression_level")
-                  : tr("gui.create.custom_compression_level"),
-                lockedReason,
-              ),
-              numberAriaLabel: labelWithDisabledReason(
-                variant === "classic"
-                  ? tr("gui.create.classic_custom_compression_level_number")
-                  : tr("gui.create.custom_compression_level_number"),
-                lockedReason,
-              ),
-            }
-          : null,
-      },
-      setupSummary: {
-        variant,
-        ariaLabel: tr("gui.create.setup.aria"),
-        heading: tr("gui.create.setup.heading"),
-        items: this.setupSummaryItems(outputPreview),
-      },
-      preset: { instanceId: `${variant}-create`, variant, kind: "create" as const, session: this.session.port.presets() },
-      outputPreview,
-      content: {
-        variant,
-        classicSectionId: variant === "classic" ? "classic-create-content" : undefined,
-        value: state.contentPolicy,
-        rulesText: state.excludeText,
-        rules: this.session.options.excludeRules,
-        disabled: preflightBusy,
-        disabledReason: lockedReason,
-        tr,
-        onChange: (value: CreateContentPolicy) => this.session.edit({ kind: "contentPolicy", value }),
-        onRulesInput: (value: string) => this.session.edit({ kind: "excludeText", value }),
-      },
-      recovery: {
-        capability: this.formatRecovery(),
-        disabled: preflightBusy,
-        disabledReason: lockedReason,
-        onOpen: this.session.port.openRecovery,
-      },
-      sfx: {
-        variant,
-        classicSectionId: variant === "classic" ? "classic-create-security" : undefined,
-        enabled: state.sfxEnabled,
-        available: this.session.capability.available,
-        targetLabel: this.sfxTargetLabel(),
-        outputLabel: this.sfxOutputLabel(),
-        summary: this.sfxSummary(),
-        signingWarning: this.sfxSigningWarning(),
-        unavailableMessage: this.sfxUnavailableMessage(),
-        disabled: preflightBusy || !this.session.capabilityReady,
-        disabledReason: lockedReason || (!this.session.capabilityReady
-          ? tr("gui.create.sfx_capability_loading")
-          : ""),
-        loading: !this.session.capabilityReady,
-        tr,
-        onEnabledChange: (value: boolean) => this.session.edit({ kind: "sfxEnabled", value }),
-      },
-      protection: {
-        variant,
-        classicSplitSectionId: variant === "classic" ? "classic-create-volumes" : undefined,
-        ...outputProtectionControls(state, (edit) => this.session.edit(edit), tr,
-          this.session.options.passwordIssue ? this.issue(this.session.options.passwordIssue) : "",
-          this.session.options.splitIssue ? this.issue(this.session.options.splitIssue) : ""),
-        splitDisabled: state.sfxEnabled,
-        nativeSplitKind: this.session.options.nativeSplitKind,
-        splitCapability: this.splitCapability(),
-        splitSummary: this.volumePreview(),
-        disabled: preflightBusy,
-        disabledReason: lockedReason,
-        tr,
-      },
-      showPreflight: preflight.phase !== "idle",
-      preflight: {
-        variant,
-        phase: preflight.phase,
-        ariaLabel: tr("gui.create.preflight_status"),
-        heading: tr("gui.create.preflight_heading"),
-        statusLabel: this.preflightPhaseLabel(),
-        lockMessage: lockedReason,
-        actionLabel: this.session.destinationCancellable()
-          ? this.destinationInspectionCancelLabel()
-          : "",
-        actionPending: preflight.cancelPending,
-        issue: preflight.issue,
-        steps: this.preflightSteps(),
-        onAction: () => void this.session.preflight.cancelDestination(),
-      },
-      review,
-      sections: variant === "classic" ? [
-        { id: "general", label: tr("gui.settings.section.general") },
-        { id: "compression", label: tr("gui.create.section_compression") },
-        { id: "content", label: tr("gui.create.section_content") },
-        { id: "security", label: tr("gui.settings.section.security") },
-        { id: "volumes", label: tr("gui.create.section_volumes") },
-        { id: "recovery", label: tr("gui.recovery.title") },
-        { id: "preflight", label: tr("gui.create.input_preflight") },
-      ] as const : [],
+          locked || (state.sfxEnabled && id !== "zip" ? tr("gui.create.sfx_zip_only") : ""), this.formatNoteFor(id))),
+      payloads: state.format === "sqz" ? presetSqzInnerFormats.map((id) =>
+        choice(id, presetSqzInnerFormatLabel(id), state.sqzInnerFormat,
+          () => this.session.edit({ kind: "sqzInnerFormat", value: id }))) : [],
     };
   };
 
-  estimateStatusbar = (): string => {
+  protectionOptions = (variant: CreateWorkspaceVariant) => {
+    const { state, passwordIssue, splitIssue, nativeSplitKind } = this.session.options;
+    return {
+      variant, tr, nativeSplitKind,
+      classicSplitSectionId: variant === "classic" ? "classic-create-volumes" : undefined,
+      ...outputProtectionControls(state, this.session.edit, tr,
+        passwordIssue ? this.issue(passwordIssue) : "", splitIssue ? this.issue(splitIssue) : ""),
+      splitDisabled: state.sfxEnabled,
+      splitCapability: this.splitCapability(),
+      splitSummary: this.volumePreview(),
+      disabled: this.session.preflight.busy(),
+      disabledReason: this.optionsLockedReason(),
+    };
+  };
+
+  preflightStatus = (variant: CreateWorkspaceVariant) => {
     const preflight = this.session.preflight.state;
-    const interrupted = this.preflightStageIssueSummary("source");
+    const { phase, cancelPending, issue } = preflight;
+    return {
+      variant, phase, issue,
+      ariaLabel: tr("gui.create.preflight_status"),
+      heading: tr("gui.create.preflight_heading"),
+      statusLabel: this.preflightPhaseLabel(preflight),
+      lockMessage: this.optionsLockedReason(),
+      actionLabel: this.session.destinationCancellable(preflight)
+        ? tr(cancelPending ? "gui.create.cancelling_destination_check" : "gui.create.cancel_destination_check")
+        : "",
+      actionPending: cancelPending,
+      steps: this.preflightSteps(preflight),
+      onAction: () => void this.session.preflight.cancelDestination(),
+    };
+  };
+
+  review = (variant: CreateWorkspaceVariant) => {
+    const preflight = this.session.preflight.state;
+    const { plan, pending, issue, phase } = preflight;
+    if (!pending || !plan) return null;
+    return {
+      variant,
+      ariaLabel: tr("gui.create.review.aria"),
+      eyebrow: tr("gui.create.review.eyebrow"),
+      heading: tr("gui.create.review.heading"),
+      description: issue || tr("gui.create.review.description"),
+      outputName: plan.primary_output,
+      items: this.planReviewItems(preflight),
+      confirmLabel: this.planConfirmLabel(preflight),
+      cancelLabel: tr("gui.create.review.cancel"),
+      busy: phase === "submitting",
+      onConfirm: () => void this.session.confirm(),
+      onCancel: this.session.cancelReview,
+    };
+  };
+
+  estimateStatusbar = (preflight = this.session.preflight.state): string => {
+    const interrupted = this.preflightStageIssueSummary(preflight, "source");
     if (interrupted) return interrupted;
     if (preflight.phase === "selecting") return tr("gui.create.waiting_source_picker");
     if (preflight.phase === "measuring") {
@@ -705,9 +486,8 @@ export class CreatePresentation {
       );
   };
 
-  diskPreflightStatusbar = (): string => {
-    const preflight = this.session.preflight.state;
-    const interrupted = this.preflightStageIssueSummary("destination");
+  diskPreflightStatusbar = (preflight = this.session.preflight.state): string => {
+    const interrupted = this.preflightStageIssueSummary(preflight, "destination");
     if (interrupted) return interrupted;
     if (preflight.phase === "choosingDest") {
       if (preflight.requestKind === "destination") {
@@ -728,9 +508,8 @@ export class CreatePresentation {
       .replace("{available}", formatBytes(preflight.destinationDisk.available_bytes));
   };
 
-  tempPreflightStatusbar = (): string => {
-    const preflight = this.session.preflight.state;
-    const interrupted = this.preflightStageIssueSummary("temp");
+  tempPreflightStatusbar = (preflight = this.session.preflight.state): string => {
+    const interrupted = this.preflightStageIssueSummary(preflight, "temp");
     if (interrupted) return interrupted;
     if (preflight.phase === "checkingTemp") return tr("gui.create.checking_temporary_space");
     if (!preflight.workspaceDisk) return tr("gui.create.temp_preflight_pending");
@@ -746,15 +525,15 @@ export class CreatePresentation {
       .replace("{available}", formatBytes(preflight.workspaceDisk.available_bytes));
   };
 
-  planConfirmLabel = (): string => {
-    if (this.session.preflight.state.phase === "submitting") {
+  private planConfirmLabel({ phase, issueStage }: CreatePreflightState): string {
+    if (phase === "submitting") {
       return tr("gui.create.review.submitting");
     }
-    if (this.session.preflight.state.issueStage === "submit" || this.session.preflight.state.issueStage === "destination") {
+    if (issueStage === "submit" || issueStage === "destination") {
       return tr("gui.create.review.retry");
     }
     return tr("gui.create.review.confirm");
-  };
+  }
 
   sourcesAdded = (result: { added: number; total: number }): void => {
     this.session.port.notice(

@@ -35,11 +35,7 @@ export class ExtractReviewSession {
   }
 
   replaceSources(paths: readonly string[]): boolean {
-    if (this.#disposed) return false;
-    if (this.locked("batch")) {
-      this.waitNotice("batch");
-      return false;
-    }
+    if (!this.canAdopt("batch")) return false;
     this.batch.replaceSources(paths);
     return true;
   }
@@ -52,11 +48,7 @@ export class ExtractReviewSession {
     this.#generation += 1;
   }
   adoptNested(draft: NestedExtractDraft): boolean {
-    if (this.#disposed) return false;
-    if (this.locked("nested")) {
-      this.waitNotice("nested");
-      return false;
-    }
+    if (!this.canAdopt("nested")) return false;
     this.#nested = { ...draft };
     this.#generation += 1;
     return true;
@@ -77,11 +69,7 @@ export class ExtractReviewSession {
     }, outerDisplayPath);
   }
   adoptBatch(task: TaskDialogModel, displayedSpec: JobSpec): boolean {
-    if (this.#disposed || task.spec.kind !== "batch_extract") return false;
-    if (this.locked("batch")) {
-      this.waitNotice("batch");
-      return false;
-    }
+    if (task.spec.kind !== "batch_extract" || !this.canAdopt("batch")) return false;
     const outcome = readBatchExtractResult(task.result);
     if (!this.batch.restoreTask(task.spec, task.state === "done" ? outcome.reviewFailures : null,
       task.state === "done" ? outcome.reviewCount : 0, displayedSpec.kind === "batch_extract" ? displayedSpec : task.spec)) {
@@ -90,10 +78,13 @@ export class ExtractReviewSession {
     }
     return true;
   }
-  waitNotice(kind: ReviewKind): void {
+  private canAdopt(kind: ReviewKind): boolean {
+    if (this.#disposed) return false;
+    if (!this.locked(kind)) return true;
     this.port.notice(kind === "batch"
       ? tr("gui.batch.wait_for_current")
       : tr("gui.nested_extract.wait_for_current"));
+    return false;
   }
 
   async choose(kind: ReviewKind, index: number | null = null): Promise<void> {
@@ -143,12 +134,12 @@ export class ExtractReviewSession {
     const nested = this.#nested;
     if (kind === "nested" && !nested) return false;
     const spec = kind === "nested" && nested ? nestedExtractJob(nested) : this.batch.snapshotRun();
-    const destinations = spec.kind === "batch_extract" ? spec.items.map((item) => item.dest) : [spec.dest];
-    if (destinations.length === 0) {
+    const items = spec.kind === "batch_extract" ? spec.items : [spec];
+    if (items.length === 0) {
       this.port.notice(tr("gui.batch.open_archives_before_start"));
       return false;
     }
-    const invalid = destinations.findIndex((dest) => !dest.trim());
+    const invalid = items.findIndex((item) => !item.dest.trim());
     if (invalid !== -1) {
       this.port.notice(kind === "batch" ? tr("gui.batch.destination_required")
         : tr("gui.nested_extract.destination_required"));
@@ -164,11 +155,11 @@ export class ExtractReviewSession {
       await this.port.submit(spec);
       if (spec.kind === "batch_extract") {
         const count = spec.items.length.toLocaleString();
-        if (isCurrent()) this.port.notice(tr("gui.batch.extract_job_queued").replace("{count}", count));
+        if (isCurrent()) this.port.notice(tr("gui.batch.extract_job_queued", { count }));
         recordOperation({
           status: "queued",
           title: tr("gui.batch.extract_queued"),
-          detail: tr("gui.batch.archive_count").replace("{count}", count),
+          detail: tr("gui.batch.archive_count", { count }),
         });
       } else {
         if (isCurrent()) this.port.notice(tr("gui.preview.extract_nested_queued", { name: basename(spec.entry_path) }));

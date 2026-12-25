@@ -107,9 +107,9 @@ test("nested preview describes the actual sample for both small and truncated ar
   const helpers = selectFunctions(source, ["archivePreviewView", "nestedPreviewSubtitle"]);
   const context = vm.createContext({
     currentArchive: {}, previewPhase: "idle", nestedPreview: null, entryPreview: null, entryPreviewFailure: null,
-    activePreviewPolicyKind() {}, activePreviewPolicyCode() {}, nestedPreviewTitle() {},
+    selectionPreview: { icon: "eye" }, selectionPreviewLabel: "Preview", nestedPreviewTitle() {},
     entryPreviewTitle() {}, entryPreviewSubtitle() {}, previewBusy() {}, appActionEnabled() {},
-    previewActionLabel() {}, previewActionIcon() {}, previewSelectedDisabledReason() {}, tr: tFallback,
+    previewSelectedDisabledReason() {}, tr: tFallback,
   });
   const view = vm.runInContext(compileTestScript(helpers.map(fn => fn.getText(source)).join("\n")) + "\narchivePreviewView", context);
   for (const [total, subtitle] of [
@@ -120,7 +120,9 @@ test("nested preview describes the actual sample for both small and truncated ar
       archive: { entry_count: total }, truncated: total > 200,
       items: Array.from({ length: Math.min(total, 200) }, (_, index) => ({ display: `file-${index}` })),
     };
-    const nested = view().nested;
+    const { nested, policyKind, policyCode } = view();
+    assert.equal(policyKind, "nested");
+    assert.equal(policyCode, "nested_ready");
     assert.equal(nested.rows.length, Math.min(total, 5));
     assert.equal(nested.subtitle, subtitle);
   }

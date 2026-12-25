@@ -1,11 +1,15 @@
+import { SvelteMap } from "svelte/reactivity";
 import { ExtractOptionsDraft, type ExtractDestinationMode, type ExtractScope, type ExtractTaskDraft } from "./extract-options-draft.svelte";
 import { ExtractPlanSession, type ExtractPlanInput } from "./extract-plan.svelte";
 import { ExtractReviewSession } from "./extract-review.svelte";
-import type { ArchiveInfo, ExtractArchivePresetOptions, ExtractPlanPreflightDto, JobSpec } from "./ipc";
+import type { ArchiveInfo, ExtractArchivePresetOptions, ExtractPlanPreflightDto, JobSnapshot, JobSpec } from "./ipc";
+import { isTerminalSnapshotState } from "./job-snapshot";
 import type { DesktopPathPlatform } from "./desktop-path";
 import { dirname, formatBytes } from "./format";
 import { tFallback as tr } from "./i18n.svelte";
 import { recordOperation } from "./history.svelte";
+
+type ExtractTarget = Pick<Extract<JobSpec, { kind: "extract" }>, "path" | "dest" | "expected_destination">;
 
 export interface ExtractWorkspacePort {
   read: () => {
@@ -41,6 +45,7 @@ export class ExtractWorkspaceSession {
   readonly options: ExtractOptionsDraft;
   readonly plan: ExtractPlanSession;
   readonly review: ExtractReviewSession;
+  #submissions = new SvelteMap<number, ExtractTarget>();
   #picker = $state.raw<object | null>(null);
   #disposed = false;
 
@@ -91,6 +96,23 @@ export class ExtractWorkspaceSession {
     if (!input) this.plan.reset();
     else if (!this.plan.matches(input)) void this.plan.request(input, { debounce: true });
   }
+  trackSubmission(id: number, { path, dest, expected_destination }: ExtractTarget): void {
+    if (!this.#disposed) this.#submissions.set(id, { path, dest, expected_destination });
+  }
+  syncSubmissions(tasks: readonly Pick<JobSnapshot, "id" | "state">[]): void {
+    let refresh = false;
+    for (const [id, target] of this.#submissions) {
+      const task = tasks.find((row) => row.id === id);
+      if (task && !isTerminalSnapshotState(task.state)) continue;
+      this.#submissions.delete(id);
+      if (!task || this.archive?.source !== target.path) continue;
+      // A failed or cancelled job can also leave files in the destination.
+      refresh ||= this.plan.plan
+        ? this.plan.plan.destination === target.expected_destination
+        : this.destination === target.dest;
+    }
+    if (refresh) void this.retry();
+  }
   adoptArchive(): void {
     if (this.options.syncArchive(this.archive)) this.invalidatePicker();
   }
@@ -106,6 +128,7 @@ export class ExtractWorkspaceSession {
   }
   dispose(): void {
     this.#disposed = true;
+    this.#submissions.clear();
     this.leave();
     this.plan.dispose();
     this.review.dispose();
@@ -215,7 +238,7 @@ export class ExtractWorkspaceSession {
       return;
     }
     if (this.plan.phase === "loading" || this.plan.phase === "blocked") {
-      this.port.notice(this.plan.phase === "blocked" ? this.spaceFailure : this.planWait);
+      this.port.notice(this.planBlockedReason);
       return;
     }
     const { archive, screen, archiveTitle } = this.port.read();
@@ -231,7 +254,7 @@ export class ExtractWorkspaceSession {
     }
     const plan = this.plan.plan;
     if (this.plan.phase !== "ready" || !plan) {
-      this.port.notice(this.planError || this.planWait);
+      this.port.notice(this.planBlockedReason);
       return;
     }
     const action = snapshot.input.selection ? tr("gui.extract.selected_queued") : tr("gui.extract.all_queued");
@@ -278,14 +301,12 @@ export class ExtractWorkspaceSession {
     }
   }
 
-  get planWait() { return tr("gui.extract.plan_wait_before_start"); }
-  get planError() {
-    return this.plan.errorKey ? tr(this.plan.errorKey) : "";
-  }
-  get spaceFailure(): string {
-    const plan = this.plan.plan;
-    return plan ? tr("gui.error.disk_full.body", {
+  get planBlockedReason(): string {
+    const { phase, plan, errorKey } = this.plan;
+    if (phase === "ready" && plan) return "";
+    if (phase === "blocked" && plan) return tr("gui.error.disk_full.body", {
       required: formatBytes(plan.required_free_bytes), available: formatBytes(plan.available_bytes),
-    }) : tr("error.disk_full");
+    });
+    return tr(errorKey || "gui.extract.plan_wait_before_start");
   }
 }

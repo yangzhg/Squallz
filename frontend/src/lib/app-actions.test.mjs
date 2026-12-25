@@ -163,7 +163,7 @@ test("archive editing checks the source and registered capabilities while readin
     appActionEnabled: (action) => availability()[action],
     archiveRefreshStatusLabel: () => state.refresh,
     archiveSelectionBusyReason: () => state.selectionBusy,
-    selectedPreviewPolicy: () => ({ disabledReason: state.selected ? "" : "Select one entry" }),
+    selectionPreview: { get disabledReason() { return state.selected ? "" : "Select one entry"; } },
     previewBusy: () => state.preparing,
     tr: englishTranslate,
     showNotice: (message) => notices.push(message),

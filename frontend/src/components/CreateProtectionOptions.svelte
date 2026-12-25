@@ -1,162 +1,86 @@
 <script lang="ts">
   import Icon from "./Icon.svelte";
+  import type { outputProtectionControls } from "../lib/output-options-presentation";
   import type { CreateSplitMode, CreateSplitPreset, CreateSplitUnit } from "../lib/ui-model";
 
   let {
-    variant,
-    classicSplitSectionId,
-    password,
-    passwordConfirmation,
-    passwordVisible,
-    encryptionEnabled,
-    encryptNames,
-    canEncryptData,
-    canEncryptNames,
-    splitDisabled,
-    splitPreset,
-    splitMode,
-    nativeSplitKind,
-    customSplitAmount,
-    customSplitUnit,
-    passwordCapability,
-    nameEncryptionCapability,
-    splitCapability,
-    splitSummary,
-    passwordError,
-    splitError,
-    passwordTitle = "",
-    splitTitle = "",
-    disabled = false,
-    disabledReason = "",
-    tr,
-    onPasswordInput,
-    onPasswordConfirmationInput,
-    onPasswordVisibleChange,
-    onEncryptionEnabledChange,
-    onEncryptNamesChange,
-    onSplitPresetChange,
-    onSplitModeChange,
-    onCustomSplitAmountInput,
-    onCustomSplitUnitChange,
-  }: {
+    variant, classicSplitSectionId, passwordTitle = "", splitTitle = "", tr,
+    disabled = false, disabledReason = "", password, passwordConfirmation, passwordVisible,
+    encryptionEnabled, encryptNames, canEncryptData, canEncryptNames, passwordCapability,
+    nameEncryptionCapability, passwordError, splitError, splitDisabled, splitPreset, splitMode,
+    nativeSplitKind, customSplitAmount, customSplitUnit, splitCapability, splitSummary,
+    onPasswordInput, onPasswordConfirmationInput, onPasswordVisibleChange, onEncryptionEnabledChange,
+    onEncryptNamesChange, onSplitPresetChange, onSplitModeChange, onCustomSplitAmountInput, onCustomSplitUnitChange,
+  }: ReturnType<typeof outputProtectionControls> & {
     variant: "modern" | "classic";
     classicSplitSectionId?: string;
-    password: string;
-    passwordConfirmation: string;
-    passwordVisible: boolean;
-    encryptionEnabled: boolean;
-    encryptNames: boolean;
-    canEncryptData: boolean;
-    canEncryptNames: boolean;
     splitDisabled: boolean;
-    splitPreset: CreateSplitPreset;
-    splitMode: CreateSplitMode;
     nativeSplitKind: "zip" | "wim" | null;
-    customSplitAmount: string;
-    customSplitUnit: CreateSplitUnit;
-    passwordCapability: string;
-    nameEncryptionCapability: string;
     splitCapability: string;
     splitSummary: string;
-    passwordError: string;
-    splitError: string;
     passwordTitle?: string;
     splitTitle?: string;
     disabled?: boolean;
     disabledReason?: string;
     tr: (key: string, fallback?: string) => string;
-    onPasswordInput: (value: string) => void;
-    onPasswordConfirmationInput: (value: string) => void;
-    onPasswordVisibleChange: (visible: boolean) => void;
-    onEncryptionEnabledChange: (enabled: boolean) => void;
-    onEncryptNamesChange: (enabled: boolean) => void;
-    onSplitPresetChange: (preset: CreateSplitPreset) => void;
-    onSplitModeChange: (mode: CreateSplitMode) => void;
-    onCustomSplitAmountInput: (value: string) => void;
-    onCustomSplitUnitChange: (unit: CreateSplitUnit) => void;
   } = $props();
 
   let passwordErrorId = $derived(`${variant}-create-password-error`);
   let splitErrorId = $derived(`${variant}-create-split-error`);
 
-  function passwordType(): "text" | "password" {
-    return passwordVisible ? "text" : "password";
-  }
-
-  function nativeSplitLabel(): string {
-    if (nativeSplitKind === "zip") {
-      return tr("gui.create.volume_layout_native_zip");
-    }
-    if (nativeSplitKind === "wim") {
-      return tr("gui.create.volume_layout_native_wim");
-    }
-    return tr("gui.create.volume_layout_native_unavailable");
-  }
-
-  function nativeSplitWarning(): string {
-    if (nativeSplitKind === "wim") {
-      return tr(
-        "gui.create.native_wim_parts_required",
-      );
-    }
-    return tr("gui.create.native_zip_parts_required");
+  function label(key: string): string {
+    return disabledReason ? `${tr(key)} · ${disabledReason}` : tr(key);
   }
 </script>
 
+{#snippet passwordInput(confirm: boolean)}
+  {@const invalid = Boolean(passwordError) && confirm === Boolean(password)}
+  <input
+    id={`${variant}-create-password-${confirm ? "confirm" : "value"}`}
+    class="create-option-input"
+    type={passwordVisible ? "text" : "password"}
+    autocomplete="new-password"
+    value={confirm ? passwordConfirmation : password}
+    {disabled}
+    title={disabledReason}
+    aria-label={label(confirm ? "gui.create.confirm_archive_password" : "gui.create.archive_password")}
+    aria-invalid={invalid}
+    aria-required={encryptionEnabled}
+    aria-describedby={invalid ? passwordErrorId : undefined}
+    oninput={(event) => (confirm ? onPasswordConfirmationInput : onPasswordInput)(event.currentTarget.value)}
+  />
+{/snippet}
+
 {#snippet passwordFields()}
   {#if canEncryptData}
-    <label class="create-option-check" class:disabled={disabled} title={disabledReason}>
+    <label class="create-option-check" class:disabled title={disabledReason}>
       <input
         type="checkbox"
         checked={encryptionEnabled}
-        disabled={disabled}
-        onchange={(event) => onEncryptionEnabledChange((event.currentTarget as HTMLInputElement).checked)}
+        {disabled}
+        onchange={(event) => onEncryptionEnabledChange(event.currentTarget.checked)}
       />
       <span>{tr("gui.create.encrypt_file_contents")}</span>
     </label>
-    <label class="create-option-field">
-      <span>{tr("gui.create.password")}</span>
+    <div class="create-option-field">
+      <label for={`${variant}-create-password-value`}>{tr("gui.create.password")}</label>
       <div class="secure-input-row">
-        <input
-          class="create-option-input"
-          type={passwordType()}
-          autocomplete="new-password"
-          value={password}
-          disabled={disabled}
-          title={disabledReason}
-          aria-label={disabledReason ? `${tr("gui.create.archive_password")} · ${disabledReason}` : tr("gui.create.archive_password")}
-          aria-invalid={passwordError ? "true" : "false"}
-          aria-required={encryptionEnabled}
-          aria-describedby={passwordError ? passwordErrorId : undefined}
-          oninput={(event) => onPasswordInput((event.currentTarget as HTMLInputElement).value)}
-        />
+        {@render passwordInput(false)}
         <button
           class="secure-input-action"
           type="button"
-          disabled={disabled}
+          {disabled}
           title={disabledReason}
           aria-label={passwordVisible ? tr("gui.create.hide_password") : tr("gui.create.show_password")}
           aria-pressed={passwordVisible}
           onclick={() => onPasswordVisibleChange(!passwordVisible)}
         >{passwordVisible ? tr("common.hide") : tr("common.show")}</button>
       </div>
-    </label>
-    <label class="create-option-field">
-      <span>{tr("gui.create.confirm_password")}</span>
-      <input
-        class="create-option-input"
-        type={passwordType()}
-        autocomplete="new-password"
-        value={passwordConfirmation}
-        disabled={disabled}
-        title={disabledReason}
-        aria-label={disabledReason ? `${tr("gui.create.confirm_archive_password")} · ${disabledReason}` : tr("gui.create.confirm_archive_password")}
-        aria-invalid={passwordError ? "true" : "false"}
-        aria-required={encryptionEnabled}
-        aria-describedby={passwordError ? passwordErrorId : undefined}
-        oninput={(event) => onPasswordConfirmationInput((event.currentTarget as HTMLInputElement).value)}
-      />
-    </label>
+    </div>
+    <div class="create-option-field">
+      <label for={`${variant}-create-password-confirm`}>{tr("gui.create.confirm_password")}</label>
+      {@render passwordInput(true)}
+    </div>
     {#if passwordError}
       <small id={passwordErrorId} class="create-option-error" role="status">{passwordError}</small>
     {/if}
@@ -165,7 +89,7 @@
         type="checkbox"
         checked={encryptNames}
         disabled={disabled || !canEncryptNames || !encryptionEnabled}
-        onchange={(event) => onEncryptNamesChange((event.currentTarget as HTMLInputElement).checked)}
+        onchange={(event) => onEncryptNamesChange(event.currentTarget.checked)}
       />
       <span>{tr("gui.create.encrypt_file_names")} · {nameEncryptionCapability}</span>
     </label>
@@ -182,8 +106,8 @@
       value={splitPreset}
       disabled={disabled || splitDisabled}
       title={disabledReason}
-      aria-label={disabledReason ? `${tr("gui.create.split_volume_size")} · ${disabledReason}` : tr("gui.create.split_volume_size")}
-      onchange={(event) => onSplitPresetChange((event.currentTarget as HTMLSelectElement).value as CreateSplitPreset)}
+      aria-label={label("gui.create.split_volume_size")}
+      onchange={(event) => onSplitPresetChange(event.currentTarget.value as CreateSplitPreset)}
     >
       <option value="none">{tr("gui.create.single_archive")}</option>
       <option value="25-mib">25 MiB</option>
@@ -206,10 +130,10 @@
           value={customSplitAmount}
           disabled={disabled || splitDisabled}
           title={disabledReason}
-          aria-label={disabledReason ? `${tr("gui.create.custom_part_size")} · ${disabledReason}` : tr("gui.create.custom_part_size")}
+          aria-label={label("gui.create.custom_part_size")}
           aria-invalid={splitError ? "true" : "false"}
           aria-describedby={splitError ? splitErrorId : undefined}
-          oninput={(event) => onCustomSplitAmountInput((event.currentTarget as HTMLInputElement).value)}
+          oninput={(event) => onCustomSplitAmountInput(event.currentTarget.value)}
         />
       </label>
       <label class="create-option-field create-option-unit">
@@ -218,8 +142,8 @@
           value={customSplitUnit}
           disabled={disabled || splitDisabled}
           title={disabledReason}
-          aria-label={disabledReason ? `${tr("gui.create.custom_part_size_unit")} · ${disabledReason}` : tr("gui.create.custom_part_size_unit")}
-          onchange={(event) => onCustomSplitUnitChange((event.currentTarget as HTMLSelectElement).value as CreateSplitUnit)}
+          aria-label={label("gui.create.custom_part_size_unit")}
+          onchange={(event) => onCustomSplitUnitChange(event.currentTarget.value as CreateSplitUnit)}
         >
           <option value="mib">MiB</option>
           <option value="gib">GiB</option>
@@ -234,12 +158,12 @@
         value={splitMode}
         disabled={disabled || splitDisabled}
         title={disabledReason}
-        aria-label={disabledReason ? `${tr("gui.create.volume_layout_aria")} · ${disabledReason}` : tr("gui.create.volume_layout_aria")}
-        onchange={(event) => onSplitModeChange((event.currentTarget as HTMLSelectElement).value as CreateSplitMode)}
+        aria-label={label("gui.create.volume_layout_aria")}
+        onchange={(event) => onSplitModeChange(event.currentTarget.value as CreateSplitMode)}
       >
         <option value="generic">{tr("gui.create.volume_layout_generic")}</option>
         <option value="native" disabled={nativeSplitKind === null}>
-          {nativeSplitLabel()}
+          {tr(`gui.create.volume_layout_native_${nativeSplitKind ?? "unavailable"}`)}
         </option>
       </select>
     </label>
@@ -252,7 +176,7 @@
   {#if splitPreset !== "none"}
     <small class="create-option-warning">
       {splitMode === "native"
-        ? nativeSplitWarning()
+        ? tr(nativeSplitKind === "wim" ? "gui.create.native_wim_parts_required" : "gui.create.native_zip_parts_required")
         : tr("gui.create.generic_parts_required")}
     </small>
   {/if}

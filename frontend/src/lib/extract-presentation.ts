@@ -2,24 +2,32 @@ import type { ExtractWorkspaceSession } from "./extract-workspace.svelte";
 import type { ExtractDestinationMode } from "./extract-options-draft.svelte";
 import { dirname } from "./format";
 import { tFallback as tr } from "./i18n.svelte";
+import { extractOverwriteLabel } from "./archive-option-labels";
 
 /** Read-only labels shared by workspace skins and the archive browser/status bar. */
 export class ExtractPresentation {
   constructor(readonly session: ExtractWorkspaceSession, private readonly archiveFolder: () => string) {}
-  extractPlanStatusLabel(): string {
-    if (this.session.plan.phase === "empty") return tr("gui.empty.no_entries");
-    if (this.session.plan.phase === "ready") return tr("gui.extract.plan_ready");
-    if (this.session.plan.phase === "blocked") return tr("gui.error.disk_full.title");
-    if (this.session.plan.phase === "error") return tr("gui.extract.plan_unavailable");
-    if (this.session.plan.phase === "loading") return tr("gui.extract.plan_checking");
-    return tr("gui.extract.plan_waiting");
-  }
-
-  extractPlanDescription(): string {
-    if (!this.session.archive) return this.session.destination;
-    if (this.session.needsDestination) return tr("gui.extract.choose_before_plan");
-    if (this.session.plan.phase === "blocked") return this.session.spaceFailure;
-    return this.session.planError || tr("gui.extract.plan_checking_body");
+  extractPlanStatus() {
+    const { phase, plan } = this.session.plan;
+    const conflicts = plan?.estimated_conflicts ? tr("gui.extract.plan_conflict_action", {
+      count: plan.estimated_conflicts.toLocaleString(), action: extractOverwriteLabel(this.session.state.overwrite),
+    }) : "";
+    switch (phase) {
+      case "ready": return {
+        label: conflicts || tr("gui.extract.plan_ready"), warning: Boolean(conflicts),
+        retry: tr("gui.extract.plan_refresh"),
+      };
+      case "blocked": return {
+        label: tr("gui.error.disk_full.title"), warning: true, retry: tr("gui.extract.plan_recheck_space"),
+        description: [this.session.planBlockedReason, conflicts].filter(Boolean).join(" "),
+      };
+      case "error": return { label: tr("gui.extract.plan_unavailable"), warning: true,
+        description: this.session.planBlockedReason, retry: tr("gui.extract.plan_retry") };
+      case "empty": return { label: tr("gui.empty.no_entries"), description: this.session.planBlockedReason };
+      case "loading": return { label: tr("gui.extract.plan_checking"), description: tr("gui.extract.plan_checking_body") };
+      case "idle": return { label: tr("gui.extract.plan_waiting"),
+        description: this.session.needsDestination ? tr("gui.extract.choose_before_plan") : this.session.archiveRequiredReason };
+    }
   }
 
   extractPlanLayoutLabel(): string {
@@ -85,10 +93,6 @@ export class ExtractPresentation {
   }
 
   extractStartBlockedReason(): string {
-    const reason = this.session.startPrerequisite;
-    if (reason) return reason;
-    if (this.session.needsDestination) return "";
-    if (this.session.plan.phase === "blocked") return this.session.spaceFailure;
-    return this.session.plan.phase === "ready" ? "" : this.session.planError || this.session.planWait;
+    return this.session.startPrerequisite || (this.session.needsDestination ? "" : this.session.planBlockedReason);
   }
 }

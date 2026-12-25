@@ -345,7 +345,7 @@ export class ConvertSession implements ConvertRouteHandle {
             ? ["swm"]
             : createFormats[targetFormat].extensions,
         }],
-      });
+      }, isCurrent);
       if (!isCurrent()) return;
       if (!selected) {
         this.output.clearPassword();

@@ -2,9 +2,9 @@ import type { DesktopPathPlatform } from "./desktop-path";
 import type { ArchiveInfo, JobSpec } from "./ipc";
 import type { Task } from "./jobs.svelte";
 import type { UiMode } from "./uiMode.svelte";
+import type { DialogModule, FilePicker } from "./native-dialog";
 
 export type RecoveryOutputKind = "export_sqz" | "repair_sqz" | "repair_zip" | "repair_recovery";
-export type RecoveryDialogs = typeof import("@tauri-apps/plugin-dialog");
 
 export interface RecoverySessionPorts {
   read(): Readonly<{
@@ -18,9 +18,9 @@ export interface RecoverySessionPorts {
     level: number;
     profile: string;
   }>;
-  dialogs(): Promise<RecoveryDialogs>;
-  openDialog(purpose: string, open: RecoveryDialogs["open"], options: NonNullable<Parameters<RecoveryDialogs["open"]>[0]>): ReturnType<RecoveryDialogs["open"]>;
-  saveDialog(purpose: string, save: RecoveryDialogs["save"], options: NonNullable<Parameters<RecoveryDialogs["save"]>[0]>): ReturnType<RecoveryDialogs["save"]>;
+  dialogs(): Promise<DialogModule>;
+  openDialog: FilePicker<"open">;
+  saveDialog: FilePicker<"save">;
   submit(spec: JobSpec): Promise<number>;
   blocked(error: unknown): boolean;
   focusBlockingTask(): boolean;

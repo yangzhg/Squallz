@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createTestServer } from "../../tests/runtime.mjs";
+import { deferred } from "../../tests/async.mjs";
 import { extractionFixture } from "../../tests/extraction.mjs";
 import { evaluateFunctions, readSvelteScript } from "../../tests/source.mjs";
 
@@ -14,11 +15,6 @@ const { loadLocale, tFallback: tr } = await server.ssrLoadModule("/src/lib/i18n.
 const { ipc } = await server.ssrLoadModule("/src/lib/ipc.ts");
 const original = { planExtract: ipc.planExtract, cancelExtractPlan: ipc.cancelExtractPlan };
 test.afterEach(() => Object.assign(ipc, original));
-const deferred = () => {
-  let resolve, reject;
-  const promise = new Promise((done, fail) => { resolve = done; reject = fail; });
-  return { promise, resolve, reject };
-};
 
 function harness() {
   const calls = [];
@@ -120,6 +116,7 @@ test("both extract skins read one session and localized plan without exposing th
       assert.ok(body.includes("/Exact/完整输出目录"));
       assert.ok(body.includes(tr("gui.extract.plan_heading")));
       assert.ok(body.includes(tr("gui.selection.count_selected", { count: 1 })));
+      assert.ok(body.includes("notes.txt"));
       assert.ok(body.includes(tr("gui.action.extract_selected")));
       assert.ok(body.includes(tr("gui.action.test_archive")));
       assert.ok(body.includes(tr("gui.extract.review_batch")));
@@ -132,13 +129,15 @@ test("both extract skins read one session and localized plan without exposing th
 });
 
 test("both skins show the resolved folder, current conflict action and space blocker without exposing a stale plan", async () => {
-  const { session, display } = harness();
+  const { session, context, calls, display } = harness();
   session.open("all", null);
   const plan = { destination: "/Archive/outer", layout: "wrap_in_folder", space_ok: false,
     entries: 4, files: 3, directories: 1, symlinks: 0, hardlinks: 0, other: 0, estimated_conflicts: 2,
     total_bytes: 12, required_free_bytes: 8192, available_bytes: 1, input_guard: "private-guard" };
   ipc.planExtract = async () => ({ ...plan });
-  await session.retry();
+  await session.start();
+  assert.deepEqual(calls, [["notice", context.extractView.extractStartBlockedReason()]]);
+  assert.notEqual(calls[0][1], tr("gui.extract.plan_wait_before_start"));
   for (const locale of ["en-US", "zh-CN"]) {
     await loadLocale(locale);
     for (const variant of ["modern", "classic"]) {
@@ -146,7 +145,6 @@ test("both skins show the resolved folder, current conflict action and space blo
       assert.match(body, /id="extract-destination-path">\/Archive\/outer<\/strong>/u);
       assert.ok(body.includes(tr("gui.extract.layout_wrapped")));
       assert.ok(body.includes(tr("gui.extract.plan_recheck_space")));
-      assert.ok(body.includes(tr("gui.extract.conflict_count", { count: 2 })));
       assert.ok(body.includes(tr("gui.extract.plan_scope", { entries: 4 })));
       assert.ok(!body.includes(`${tr("gui.extract.plan_links")} 0`));
       assert.match(body, /<button [^>]*disabled[^>]*aria-describedby="extract-destination-path"/u);
@@ -160,13 +158,76 @@ test("both skins show the resolved folder, current conflict action and space blo
   }
   plan.space_ok = true;
   plan.available_bytes = 16384;
+  session.open("selection", ["photos/"]);
   await session.retry();
-  assert.doesNotMatch(display("modern").match(/<button [^>]*aria-describedby="extract-destination-path"[^>]*>/u)[0], /disabled/u);
+  for (const variant of ["modern", "classic"]) {
+    const conflict = display(variant);
+    assert.doesNotMatch(conflict.match(/<button [^>]*aria-describedby="extract-destination-path"[^>]*>/u)[0], /disabled/u);
+    assert.ok(conflict.includes(tr("gui.extract.plan_with_children", { entries: 4 })));
+    assert.ok(conflict.includes(tr("gui.extract.plan_refresh")));
+    assert.ok(conflict.includes(tr("gui.extract.plan_conflict_action", { count: 2, action: tr("gui.extract.overwrite.overwrite") })));
+    assert.ok(!conflict.includes(tr("gui.extract.plan_ready")));
+  }
+  plan.estimated_conflicts = 0;
+  session.open("selection", ["notes.txt"]);
+  await session.retry();
+  assert.ok(display("classic").includes(tr("gui.extract.plan_ready")));
+  assert.ok(display("classic").includes(tr("gui.extract.plan_scope", { entries: 4 })),
+    "multiple entries with the same file name are not directory contents");
   ipc.planExtract = async () => { throw new Error("private failure"); };
   await session.retry();
   const failed = display("classic");
   assert.ok(failed.includes(tr("gui.extract.plan_retry")));
   assert.doesNotMatch(failed, /private failure|id="extract-destination-path">\/Archive\/outer/u);
+});
+
+test("only settled extractions refresh the matching destination, once per batch of updates", async () => {
+  const app = readSvelteScript(new URL("../App.svelte", import.meta.url), "App.ts");
+  for (const state of ["done", "failed", "cancelled"]) {
+    const { session, context } = harness();
+    let id = 6;
+    context.submitJob = async () => ++id;
+    context.focusBlockingTaskIfAny = () => false;
+    evaluateFunctions(app, ["submitCurrentArchiveJob"], context);
+    session.open("all", null);
+    let reads = 0;
+    ipc.planExtract = async () => ({ destination: "/Archive/outer", entries: 2, space_ok: true,
+      estimated_conflicts: ++reads === 1 ? 0 : 2 });
+    await session.start();
+    for (const active of ["queued", "running", "paused"]) {
+      session.syncSubmissions([{ id: 1, state: "done" }, { id: 7, state: active }]);
+      assert.equal(reads, 1);
+    }
+    await session.start();
+    const finished = [{ id: 7, state }, { id: 8, state }];
+    session.syncSubmissions(finished);
+    await session.plan.request(session.input);
+    assert.equal(session.plan.plan.estimated_conflicts, 2);
+    session.syncSubmissions(finished);
+    assert.equal(reads, 2, "a terminal snapshot already processed must not trigger a second read");
+  }
+});
+
+test("late extraction results leave another archive, destination or screen alone", async () => {
+  for (const change of ["archive", "destination", "screen", "dispose"]) {
+    const { session, context, calls } = harness();
+    session.open("all", null);
+    let reads = 0;
+    ipc.planExtract = async (_path, _display, dest) => {
+      reads++;
+      return { destination: dest, entries: 2, space_ok: true };
+    };
+    await session.start();
+    session.trackSubmission(7, calls.find(([name]) => name === "submit")[1]);
+    if (change === "archive") context.currentArchive = { ...context.currentArchive, id: 2, source: "squallz-archive://2" };
+    if (change === "destination") session.options.acceptDestination("/Other");
+    if (change === "screen") context.screen = "browse";
+    if (change === "dispose") session.dispose();
+    if (change === "archive" || change === "destination") await session.retry();
+    const before = reads;
+    session.syncSubmissions([{ id: 7, state: "done" }]);
+    assert.equal(reads, before, change);
+  }
 });
 
 test("an empty preflight explains what to change and cannot queue a no-op extraction", async () => {

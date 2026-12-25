@@ -77,7 +77,7 @@ async function withNestedOpen(run, { systemOpen = false } = {}) {
     const { RecoverySession } = await server.ssrLoadModule("/src/lib/recovery-session.svelte.ts");
     const systemOpenHelpers = systemOpen ? await server.ssrLoadModule("/src/lib/preview-presentation.ts") : {};
     const names = ["clearNotice", "cancelTaskReview", "nestedArchiveAction", "extractNestedPreviewArchive", "retryEntryPreview", "runPreviewWithPassword", "clearEntryPreviewState", "entryPreviewForPath", "hasPreparedPreviewForPath", "selectOnlyEntry", "selectEntry", "toggleEntrySelection", "activateEntry", "submitPasswordRequest", "cancelPasswordRequest", "dismissArchivePasswordRequest", "dismissArchivePicker", "setScreen", "openArchivePath", "openRecoverySet", "passwordPromptDetail", "submitPreviewEntry",
-      "openRecoveryConfiguration", "saveNativeDialog", "openNativeDialog", "withNativeDialog", "openExtractWorkspace", "selectedJobPaths", "previewFailureMessage"];
+      "openRecoveryConfiguration", "saveNativeDialog", "openNativeDialog", "filePanel", "withNativeDialog", "openExtractWorkspace", "selectedJobPaths", "previewFailureMessage"];
     if (systemOpen) names.push("openEntryPreview", "repairFilenameEncoding", "setMode");
     const declarations = selectFunctions(source, names).map((node) => node.getText(source));
     const notices = [];
@@ -100,6 +100,10 @@ async function withNestedOpen(run, { systemOpen = false } = {}) {
       preventCreateSubmissionNavigation: () => false, preventConvertSubmissionNavigation: () => false,
       focusBlockingTaskIfAny: () => false,
       platformKind: () => "macos",
+      require(name) {
+        assert.equal(name, "@tauri-apps/api/window");
+        return { getCurrentWindow: () => ({ show: async () => {} }) };
+      },
       focusExtractReview: () => { context.extractFocused = true; },
       previewSession: new PreviewSession(), screen: "browse",
       jobPasswordPrompt: null, jobConflictPrompt: null, archivePasswordPrompt: null,

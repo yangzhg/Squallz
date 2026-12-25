@@ -1,33 +1,14 @@
 <script lang="ts">
-  import type { CreateContentPolicy } from "../lib/ipc";
+  import type { CreateWorkspaceProps } from "./CreateWorkspace.svelte";
+  import { tFallback as tr } from "../lib/i18n.svelte";
   import { createContentPolicyLabel } from "../lib/archive-option-labels";
   import ExcludeRulesEditor from "./ExcludeRulesEditor.svelte";
   import Icon from "./Icon.svelte";
 
-  let {
-    variant,
-    classicSectionId,
-    value,
-    rulesText,
-    rules,
-    disabled = false,
-    disabledReason = "",
-    tr,
-    onChange,
-    onRulesInput,
-  }: {
-    variant: "modern" | "classic";
-    classicSectionId?: string;
-    value: CreateContentPolicy;
-    rulesText: string;
-    rules: string[];
-    disabled?: boolean;
-    disabledReason?: string;
-    tr: (key: string, fallback?: string) => string;
-    onChange: (value: CreateContentPolicy) => void;
-    onRulesInput: (value: string) => void;
-  } = $props();
-
+  let { variant, session }: CreateWorkspaceProps = $props();
+  const value = $derived(session.options.state.contentPolicy);
+  const disabledReason = $derived(session.view.optionsLockedReason());
+  const disabled = $derived(Boolean(disabledReason));
   const policies = $derived([
     { id: "cross_platform_clean", detail: tr("gui.create.content_policy.clean_detail") },
     { id: "keep_all_files", detail: tr("gui.create.content_policy.keep_all_detail") },
@@ -48,7 +29,7 @@
           {disabled}
           aria-describedby={`${variant}-content-policy-${policy}-detail`}
           aria-label={disabledReason ? `${title} · ${disabledReason}` : title}
-          onchange={() => onChange(policy)}
+          onchange={() => session.edit({ kind: "contentPolicy", value: policy })}
         />
         <span class="content-policy-copy">
           <strong>
@@ -64,18 +45,19 @@
   </div>
 
   {#if value === "custom"}
+    {@const rules = session.options.excludeRules}
     <ExcludeRulesEditor
       title={tr("gui.excludes.title")}
       hint={tr("gui.excludes.create_hint")}
-      countLabel={tr("gui.excludes.count").replace("{count}", String(rules.length))}
-      value={rulesText}
+      countLabel={tr("gui.excludes.count", { count: rules.length })}
+      value={session.options.state.excludeText}
       placeholder={tr("gui.excludes.placeholder")}
       ariaLabel={tr("gui.create.exclude_glob_rules")}
       {rules}
       emptyLabel={tr("gui.create.no_rules")}
       {disabled}
       {disabledReason}
-      onInput={onRulesInput}
+      onInput={(value) => session.edit({ kind: "excludeText", value })}
     />
   {/if}
 {/snippet}
@@ -87,6 +69,6 @@
     {@render policyFields()}
   </section>
 {:else}
-  <div id={classicSectionId} class="classic-label classic-create-section-target">{tr("gui.create.content_policy.title")}</div>
+  <div id="classic-create-content" class="classic-label classic-create-section-target">{tr("gui.create.content_policy.title")}</div>
   <div class="classic-input content-policy-classic">{@render policyFields()}</div>
 {/if}

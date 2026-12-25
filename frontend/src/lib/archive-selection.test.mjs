@@ -381,6 +381,31 @@ test("later row, search, directory, archive, or range changes invalidate pending
   });
 });
 
+test("returning to an offscreen folder verifies its page and never changes the extract scope", async () => {
+  await withArchive(async (archive, ipc) => {
+    const entries = manyRows(1_010);
+    const folder = { ...entries[507], path: "photos/", display: "photos", entry_type: "dir" };
+    entries[507] = folder;
+    const child = { ...entries[0], path: "photos/notes.txt" };
+    installPages(archive, entries, [0, 1], { dirs: [] });
+    const pages = [];
+    ipc.listEntries = async (_id, page, prefix, _filter, size) => {
+      const items = prefix ? [folder, child] : entries;
+      pages.push(page);
+      return { page, total: items.length, items: items.slice(page * size, (page + 1) * size) };
+    };
+    archive.selectRow(folder, 507);
+    assert.equal(await archive.enterDirPath("photos/", child.path), 1);
+    assert.equal(await archive.enterDirPath(""), 507);
+    assert.deepEqual(pages, [0, 0, 1]);
+    assert.equal(archive.selectedPaths().size, 0);
+    await archive.enterDirPath("photos");
+    [entries[504], entries[507]] = [entries[507], entries[504]];
+    assert.equal(await archive.enterDirPath(""), 504);
+    assert.equal(archive.selectedPaths().size, 0);
+  });
+});
+
 test("single rows, checkboxes, full selection, and navigation share range anchors", async () => {
   await withArchive(async (archive) => {
     const entries = [{ ...rows[0], path: "folder/", display: "folder", entry_type: "dir", size: 0 }, ...rows];
@@ -400,7 +425,7 @@ test("single rows, checkboxes, full selection, and navigation share range anchor
     assert.deepEqual([...archive.selectedPaths()], [entries[3].path]);
     await archive.enterDirPath("folder/");
     assert.equal(archive.selectedPaths().size, 0);
-    await archive.goUp();
+    await archive.enterDirPath("");
     assert.equal(await archive.selectRangeTo(entries[1], 1), "selected");
     assert.deepEqual([...archive.selectedPaths()], [entries[1].path]);
   });

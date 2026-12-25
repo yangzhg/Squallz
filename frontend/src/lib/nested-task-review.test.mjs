@@ -183,10 +183,18 @@ test("shared review layout presents the inner source, outer encoding and real op
       assert.ok(labels.includes(`aria-label="${tFallback("gui.batch.browse_destination_for", { name: "完整$&内层归档.7z" })}"`));
       assert.ok(body.includes(tFallback("gui.nested_extract.outer_encoding").replace("{encoding}", "gbk")));
       assert.ok(body.includes(tFallback("gui.nested_extract.execution_hint")));
+      assert.ok(body.includes(tFallback("gui.batch.direct_destination_hint")));
+      assert.ok(body.includes(tFallback("gui.extract.conflict_policy")));
+      assert.ok(body.includes(tFallback("gui.extract.symlink_policy")));
       assert.doesNotMatch(body, /old-secret|squallz-archive:|gui\.nested_extract\.|batch-remove-0/);
       assert.equal(body.includes(tFallback("gui.batch.add_archives")), false);
     }
   }
+  run.session.editNested({ smart: true, dest: "" });
+  const invalid = render(ToolsWorkspace, { props: { surface: run.surface("modern") } }).body;
+  assert.ok(invalid.includes(tFallback("gui.extract.smart_tip")));
+  assert.ok(invalid.includes('aria-describedby="batch-error-0"'));
+  assert.ok(invalid.includes(tFallback("gui.nested_extract.destination_required")));
   const empty = harness();
   empty.context.tr = tFallback;
   const { body } = render(ToolsWorkspace, { props: { surface: empty.surface("classic") } });

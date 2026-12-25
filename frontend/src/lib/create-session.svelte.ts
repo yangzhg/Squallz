@@ -484,10 +484,8 @@ export class CreateSession {
     );
   };
 
-  destinationCancellable = (): boolean => {
-    return this.preflight.state.requestKind === "destination"
-      && this.preflight.state.requestId !== null
-      && (this.preflight.state.phase === "choosingDest" || this.preflight.state.phase === "submitting");
+  destinationCancellable = ({ requestKind, requestId, phase } = this.preflight.state): boolean => {
+    return requestKind === "destination" && requestId !== null && (phase === "choosingDest" || phase === "submitting");
   };
 
   private applyEffect = async (effect: CreatePreflightEffect, current: () => boolean): Promise<void> => {
