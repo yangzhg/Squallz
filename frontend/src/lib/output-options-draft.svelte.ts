@@ -8,7 +8,7 @@ export type OutputOptionsState = {
   format: CreateFormatId;
   profile: CreateProfileId;
   customLevel: number;
-  customLevelInvalid: boolean;
+  invalidLevelInput: string | null;
   password: string;
   passwordConfirmation: string;
   passwordVisible: boolean;
@@ -22,10 +22,11 @@ export type OutputOptionsState = {
   validationAttempted: boolean;
 };
 
+type EditableOption = Exclude<keyof OutputOptionsState, "invalidLevelInput" | "exactSplitSizeBytes" | "validationAttempted">;
 export type OutputOptionEdit = {
-  [K in Exclude<keyof OutputOptionsState, "customLevelInvalid" | "exactSplitSizeBytes" | "validationAttempted">]:
+  [K in EditableOption]:
     { kind: K; value: K extends "customLevel" ? number | string : OutputOptionsState[K] }
-}[Exclude<keyof OutputOptionsState, "customLevelInvalid" | "exactSplitSizeBytes" | "validationAttempted">];
+}[EditableOption];
 
 export type OutputOptionIssue = "encryption_format_change" | "name_encryption_format_change"
   | "native_layout_unavailable" | "custom_level_invalid" | "password_required"
@@ -39,7 +40,7 @@ export class OutputOptionsDraft<Extra extends object = object> {
 
   constructor(initial: Partial<OutputOptionsState> & Extra) {
     this.state = $state({
-      format: "7z", profile: "balanced", customLevel: 6, customLevelInvalid: false,
+      format: "7z", profile: "balanced", customLevel: 6, invalidLevelInput: null,
       password: "", passwordConfirmation: "", passwordVisible: false, encryptionEnabled: false, encryptNames: false,
       splitPreset: "none", splitMode: "generic", customSplitAmount: "100", customSplitUnit: "mib", exactSplitSizeBytes: null,
       validationAttempted: false, ...initial,
@@ -48,6 +49,9 @@ export class OutputOptionsDraft<Extra extends object = object> {
 
   get compressionLevel(): number {
     return this.state.profile === "custom" ? this.state.customLevel : createProfiles[this.state.profile].level;
+  }
+  get levelIssue(): "custom_level_invalid" | null {
+    return this.state.invalidLevelInput === null ? null : "custom_level_invalid";
   }
   get splitSize(): number | null {
     const state = this.state;
@@ -81,12 +85,6 @@ export class OutputOptionsDraft<Extra extends object = object> {
     return this.state.encryptNames && !createFormats[format].can_encrypt_names ? "name_encryption_format_change" : null;
   }
 
-  validateLevel(value: number | string): boolean {
-    const valid = typeof value === "number" || (value.trim() !== "" && Number.isInteger(Number(value)) && Number(value) >= 1 && Number(value) <= 9);
-    if (!valid) this.state.customLevelInvalid = true;
-    return valid;
-  }
-
   edit(edit: OutputOptionEdit): void {
     const state = this.state;
     switch (edit.kind) {
@@ -97,12 +95,21 @@ export class OutputOptionsDraft<Extra extends object = object> {
         else if (!createFormats[edit.value].can_encrypt_names) state.encryptNames = false;
         state.validationAttempted = false;
         break;
-      case "profile": state.profile = edit.value; break;
-      case "customLevel":
-        state.customLevel = clampCustomLevel(Number(edit.value));
-        state.customLevelInvalid = false;
-        state.profile = "custom";
+      case "profile":
+        if (state.profile !== edit.value) state.invalidLevelInput = null;
+        state.profile = edit.value;
         break;
+      case "customLevel": {
+        const level = Number(edit.value);
+        state.profile = "custom";
+        if (Number.isInteger(level) && level >= 1 && level <= 9) {
+          state.customLevel = level;
+          state.invalidLevelInput = null;
+        } else {
+          state.invalidLevelInput = String(edit.value);
+        }
+        break;
+      }
       case "password":
         state.password = edit.value;
         if (edit.value) state.encryptionEnabled = true;

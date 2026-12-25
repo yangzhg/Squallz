@@ -1,31 +1,20 @@
 <script lang="ts">
-  type CreateSetupSummaryItem = Readonly<{
-    id: string;
-    icon: string;
-    label: string;
-    value: string;
-    detail: string;
-  }>;
+  import Icon from "./Icon.svelte";
 
-  let {
-    variant,
-    ariaLabel,
-    items,
-  }: {
+  let { variant, ariaLabel, heading, items }: {
     variant: "modern" | "classic";
     ariaLabel: string;
-    eyebrow: string;
     heading: string;
-    items: CreateSetupSummaryItem[];
+    items: Array<{ id: string; label: string; value: string; detail: string }>;
   } = $props();
 </script>
 
-<section
-  class="create-setup-summary"
-  class:classic={variant === "classic"}
-  aria-label={ariaLabel}
->
-  <dl class="create-setup-summary-grid">
+<details class="workspace-summary-disclosure" class:classic-create-summary-wrap={variant === "classic"}>
+  <summary>
+    <strong>{heading}</strong>
+    {#if variant === "modern"}<Icon name="chevron-down" size={16} class="create-advanced-chevron" />{/if}
+  </summary>
+  <dl class="create-setup-summary create-setup-summary-grid" aria-label={ariaLabel}>
     {#each items as item (item.id)}
       <div class="create-setup-summary-item">
         <dt>{item.label}</dt>
@@ -36,4 +25,4 @@
       </div>
     {/each}
   </dl>
-</section>
+</details>

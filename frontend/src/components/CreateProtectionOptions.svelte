@@ -198,6 +198,7 @@
       <label class="create-option-field">
         <span>{tr("gui.create.custom_part_size")}</span>
         <input
+          class="create-option-input"
           type="number"
           min="0.1"
           step="0.1"

@@ -7,8 +7,8 @@
   import Icon from "./Icon.svelte";
 
   let { variant, session }: { variant: "modern" | "classic"; session: CreateSession } = $props();
-  let selectedCount = $derived(session.selectedCount());
-  let allSelected = $derived(session.allSelected());
+  let selectedCount = $derived(session.selected.size);
+  let allSelected = $derived(selectedCount > 0 && selectedCount === session.sources.length);
   let lockedReason = $derived(session.view.sourcesLockedReason());
   let modern = $derived(variant === "modern");
   let empty = $derived(session.sources.length === 0);
@@ -52,7 +52,7 @@
     }
     if (event.key === "Escape" && selectedCount > 0) {
       event.preventDefault();
-      session.clearSelection();
+      session.selectAll(false);
       return;
     }
     if (
@@ -74,7 +74,7 @@
   class="create-source-list"
   aria-label={tr("gui.create.sources.aria")}
 >
-  <header class="create-source-list-head">
+  <header class="create-source-list-head" class:empty>
     <div class="create-source-list-title">
       {#if modern}
         <h1>{tr("gui.create.real_preflight_title")}</h1>
@@ -87,8 +87,9 @@
     <div class="create-source-list-add">
       <button
         bind:this={addFiles}
-        id={modern && empty ? "create-primary-source-action" : undefined}
+        id={empty ? "create-primary-source-action" : undefined}
         class:primary={modern && empty}
+        class:classic-primary={!modern && empty}
         type="button"
         disabled={session.preflight.sourcesLocked()}
         aria-busy={session.preflight.state.picker?.kind === "files"}
@@ -103,7 +104,7 @@
         onclick={() => void session.chooseSources("folder")}
       ><Icon name="folder-open" size={15} />{session.view.sourcePickerLabel("folder")}</button>
     </div>
-    {#if modern}
+    {#if modern && empty}
       <span class="create-format-art" aria-hidden="true">
         <Icon name="archive" size={17} />
         <b>{session.formatData.label}</b>
@@ -111,15 +112,7 @@
     {/if}
   </header>
 
-  {#if empty && !modern}
-    <div class="create-source-list-empty">
-      <span class="create-source-list-empty-mark"><Icon name="folder-open" size={22} /></span>
-      <div>
-        <strong>{tr("gui.create.sources.empty_title")}</strong>
-        <span>{tr("gui.create.sources.empty_body")}</span>
-      </div>
-    </div>
-  {:else if !empty}
+  {#if !empty}
     <div class="create-source-list-toolbar">
       <label class="create-source-select-all">
         <input
@@ -130,9 +123,11 @@
           aria-label={tr("gui.create.sources.select_all")}
           onchange={(event) => session.selectAll(event.currentTarget.checked)}
         />
-        <span>{session.view.sourceCountLabel()}</span>
+        <span>{tr("gui.create.sources.count", { count: session.sources.length.toLocaleString() })}</span>
       </label>
-      <span class="create-source-selection">{session.view.sourceSelectionLabel()}</span>
+      <span class="create-source-selection" role="status">
+        {selectedCount ? tr("gui.create.sources.selected_count", { count: selectedCount.toLocaleString() }) : ""}
+      </span>
       <button
         type="button"
         class="create-source-remove-selected"

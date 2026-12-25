@@ -1,113 +1,75 @@
 <script lang="ts">
   import Icon from "./Icon.svelte";
+  import type { ExtractPresentation } from "../lib/extract-presentation";
+  import { extractOverwriteLabel } from "../lib/archive-option-labels";
+  import { formatBytes } from "../lib/format";
+  import { tFallback as tr } from "../lib/i18n.svelte";
 
-  export type ExtractPlanSummaryMetric = Readonly<{
-    id: string;
-    label: string;
-    value: string;
-    tone?: "default" | "warning";
-  }>;
-
-  let {
-    variant,
-    phase,
-    ariaLabel,
-    eyebrow,
-    heading,
-    statusLabel,
-    description,
-    destinationLabel,
-    destination,
-    metrics,
-    note,
-    error,
-    retryLabel,
-    onRetry,
-  }: {
-    variant: "modern" | "classic";
-    phase: "idle" | "loading" | "ready" | "blocked" | "error";
-    ariaLabel: string;
-    eyebrow: string;
-    heading: string;
-    statusLabel: string;
-    description: string;
-    destinationLabel: string;
-    destination: string;
-    metrics: ExtractPlanSummaryMetric[];
-    note: string;
-    error: string;
-    retryLabel: string;
-    onRetry: () => void;
-  } = $props();
-
-  const statusIcon = $derived(
-    phase === "ready"
-      ? "check-circle"
-      : phase === "error" || phase === "blocked"
-        ? "alert-triangle"
-        : phase === "loading"
-          ? "hourglass"
-          : "archive",
-  );
-
+  let { view }: { view: ExtractPresentation } = $props();
+  const session = $derived(view.session);
+  const phase = $derived(session.plan.phase);
+  const plan = $derived(session.plan.plan);
+  const failed = $derived(phase === "error" || phase === "blocked");
+  const statusIcon = $derived(failed ? "alert-triangle"
+    : phase === "ready" ? "check-circle" : phase === "loading" ? "hourglass" : "archive");
   let headingElement: HTMLHeadingElement;
 
   function retry(event: MouseEvent) {
     if (document.activeElement === event.currentTarget) headingElement.focus();
-    onRetry();
+    void session.retry();
   }
 </script>
 
+{#snippet metric(label: string, value: string, warning = false)}
+  <div class:warning><dt>{label}</dt><dd>{value}</dd></div>
+{/snippet}
+
 <section
   class="extract-plan-summary"
-  class:classic={variant === "classic"}
-  class:state-ready={phase === "ready"}
-  class:state-blocked={phase === "blocked"}
-  class:state-error={phase === "error"}
-  aria-label={ariaLabel}
+  aria-labelledby="extract-plan-heading"
   aria-busy={phase === "loading"}
   aria-live="polite"
 >
   <header>
-    <div>
-      {#if variant === "classic"}<span>{eyebrow}</span>{/if}
-      <h2 tabindex="-1" bind:this={headingElement}>{heading}</h2>
-    </div>
-    <strong class="extract-plan-status"><Icon name={statusIcon} size={15} />{statusLabel}</strong>
+    <h2 id="extract-plan-heading" tabindex="-1" bind:this={headingElement}>{tr("gui.extract.plan_heading")}</h2>
+    <strong class="extract-plan-status" class:ready={phase === "ready"} class:warning={failed}>
+      <Icon name={statusIcon} size={15} />{view.extractPlanStatusLabel()}
+    </strong>
   </header>
-
-  {#if phase === "ready" || phase === "blocked"}
-    {#if phase === "blocked"}<p>{description}</p>{/if}
-    <div class="extract-plan-destination">
-      <span>{destinationLabel}</span>
-      <strong>{destination}</strong>
+  {#if phase !== "ready"}
+    <p class:extract-warning={failed}>{view.extractPlanDescription()}</p>
+  {/if}
+  {#if failed}
+    <div class="inline-actions">
+      <button type="button" onclick={retry}>
+        <Icon name="rotate-cw" size={15} />
+        {phase === "blocked" ? tr("gui.extract.plan_recheck_space") : tr("gui.extract.plan_retry")}
+      </button>
     </div>
-    <dl class="extract-plan-metrics">
-      {#each metrics as metric (metric.id)}
-        <div class:warning={metric.tone === "warning"}>
-          <dt>{metric.label}</dt>
-          <dd>{metric.value}</dd>
-        </div>
-      {/each}
+  {/if}
+  {#if plan}
+    {@const conflicts = plan.estimated_conflicts.toLocaleString()}
+    {@const links = plan.symlinks + plan.hardlinks}
+    {@const scope = [
+      plan.files && `${tr("common.files")} ${plan.files.toLocaleString()}`,
+      plan.directories && `${tr("common.directories")} ${plan.directories.toLocaleString()}`,
+      links && `${tr("gui.extract.plan_links")} ${links.toLocaleString()}`,
+      plan.other && `${tr("gui.attr.other")} ${plan.other.toLocaleString()}`,
+    ].filter(Boolean).join(" · ")}
+    <dl class="extract-facts">
+      {@render metric(tr("gui.extract.plan_conflicts"), plan.estimated_conflicts
+        ? tr("gui.extract.plan_conflict_action", { count: conflicts, action: extractOverwriteLabel(session.state.overwrite) })
+        : conflicts, plan.estimated_conflicts > 0)}
+      {@render metric(tr("gui.extract.plan_scope", { entries: plan.entries.toLocaleString() }), scope)}
+      {@render metric(tr("gui.extract.plan_size"), formatBytes(plan.total_bytes))}
+      {@render metric(tr("common.required"), formatBytes(plan.required_free_bytes))}
+      {@render metric(tr("common.available"), formatBytes(plan.available_bytes), !plan.space_ok)}
     </dl>
-    <p class="extract-plan-note">{note}</p>
-  {:else if phase === "error"}
-    <p class="extract-plan-error">{error}</p>
-  {:else}
-    <p>{description}</p>
-    {#if phase === "loading"}
-      <div class="extract-plan-loading" aria-hidden="true">
-        <span></span><span></span><span></span>
-      </div>
-    {:else}
-      <div class="extract-plan-idle" aria-hidden="true">
-        <Icon name="archive" size={28} />
-      </div>
-    {/if}
+    <p>{tr("gui.extract.plan_snapshot_note")}</p>
   {/if}
-  {#if phase === "blocked" || phase === "error"}
-    <button type="button" class="extract-plan-retry" onclick={retry}>
-      <Icon name="rotate-cw" size={15} />{retryLabel}
-    </button>
-  {/if}
+  <div class="extract-safety">
+    <strong><Icon name="shield-check" size={16} />{tr("gui.extract.safety_guards_on")}</strong>
+    <p>{tr("gui.extract.blocked_conditions_body")}</p>
+    {#if session.state.verifySfx}<p>{tr("gui.extract.verify_sfx")}</p>{/if}
+  </div>
 </section>

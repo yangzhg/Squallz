@@ -222,6 +222,22 @@ test("restored name encryption requires a new password or an explicit opt-out an
   assert.equal(session.surface("modern").protection.passwordError, "");
 });
 
+test("conversion retains invalid numeric input separately from the slider until corrected", (t) => {
+  const { session } = harness(t);
+  session.restoreTaskDraft(draft({ level: 6 }));
+  for (const value of ["10", ""]) {
+    session.surface("modern").compression.custom.onInput({ currentTarget: { value } });
+    const { compression, start } = session.surface("classic");
+    assert.equal(compression.level, 6);
+    assert.equal(compression.custom.value, value);
+    assert.match(compression.custom.error, /1 to 9/);
+    assert.equal(start.disabled, true);
+  }
+  session.surface("classic").compression.custom.onInput({ currentTarget: { value: "7" } });
+  assert.equal(session.surface("modern").compression.level, 7);
+  assert.equal(session.surface("modern").start.disabled, false);
+});
+
 test("creation and conversion share output edits while preserving format capability guards", (t) => {
   const { session, calls } = harness(t);
   const create = new CreateOptionsDraft({ format: "7z", profile: "balanced", customLevel: 6 });
@@ -314,5 +330,5 @@ test("creation applies output edits after invalidating credentials and retains i
   assert.equal(create.state.customLevel, 6);
   create.edit({ kind: "customLevel", value: "9" }, context, invalidate);
   assert.equal(create.compressionLevel, 9);
-  assert.equal(create.state.customLevelInvalid, false);
+  assert.equal(create.state.invalidLevelInput, null);
 });

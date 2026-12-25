@@ -7,10 +7,7 @@ test("create source roots retain path identity and platform semantics", async (c
   await withTestServer(async (server) => {
     const {
       createSourcePaths,
-      includesCreateSourcePath,
       mergeCreateSources,
-      removeCreateSourcesByPaths,
-      toggleCreateSourcePath,
     } = await server.ssrLoadModule("/src/lib/create-sources.ts");
 
     await context.test("deduplicates without reordering or rewriting paths", () => {
@@ -80,14 +77,6 @@ test("create source roots retain path identity and platform semantics", async (c
       assert.deepEqual(merged, [
         { path: "C:\\Users\\Alex\\Report.txt", kind: "file" },
       ]);
-      assert.equal(
-        includesCreateSourcePath(
-          createSourcePaths(merged),
-          "C:/USERS/ALEX/REPORT.TXT",
-          "windows",
-        ),
-        true,
-      );
     });
 
     await context.test("keeps case-distinct macOS and Linux paths", () => {
@@ -104,22 +93,24 @@ test("create source roots retain path identity and platform semantics", async (c
       }
     });
 
-    await context.test("toggles and removes selections with platform-aware matching", () => {
-      const sources = [
-        { path: "C:\\Data\\one.txt", kind: "file" },
-        { path: "C:\\Data\\two.txt", kind: "file" },
-      ];
-      const selected = toggleCreateSourcePath(
-        createSourcePaths(sources),
-        "c:/data/ONE.TXT",
-        "windows",
-      );
-
-      assert.deepEqual(selected, ["C:\\Data\\two.txt"]);
-      assert.deepEqual(
-        removeCreateSourcesByPaths(sources, ["c:/data/TWO.TXT"], "windows"),
-        [{ path: "C:\\Data\\one.txt", kind: "file" }],
-      );
+    await context.test("toggles and removes selections with platform-aware matching", async () => {
+      const { CreateSession } = await server.ssrLoadModule("/src/lib/create-session.svelte.ts");
+      const session = new CreateSession({
+        platform: () => "windows", read: () => ({ screen: "create", mode: "modern" }),
+        clearFocus() {}, notice() {},
+      });
+      session.appendSources(["C:\\Data\\one.txt", "C:\\Data\\two.txt"], "file");
+      session.selectAll(true);
+      assert.equal(session.isSelected("C:/DATA/ONE.txt"), true);
+      session.toggleSelection("c:/data/ONE.TXT");
+      assert.equal(session.selected.size, 1);
+      session.removeSelected();
+      assert.deepEqual(session.inputs, ["C:\\Data\\one.txt"]);
+      assert.equal(session.selected.size, 0);
+      session.selectAll(true);
+      session.removeSource("c:/data/ONE.TXT");
+      assert.deepEqual(session.inputs, []);
+      assert.equal(session.selected.size, 0);
     });
   });
 });

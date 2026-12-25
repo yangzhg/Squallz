@@ -92,7 +92,7 @@ async function harness({ navigation = false, preparation = false, preview = fals
     clearFocus: () => { context.createPrimaryFocusPending = null; },
     primaryFocusPending: () => context.createPrimaryFocusPending !== null,
     focusPrimary: () => context.focusCreatePrimaryAction(), focusInvalid() {}, scrollSection() {}, openRecovery() {},
-    fileManager: () => "Finder", trashName: () => "Trash", featuredFormats: () => [], listen: async () => () => {},
+    fileManager: () => "Finder", trashName: () => "Trash", listen: async () => () => {},
   }, null, { scanned: 0, current: "", destinationBytes: preview ? 1024 : 0, destinationCurrent: "" });
   context.create = create;
   const presets = new ArchivePresetSession({
@@ -111,7 +111,7 @@ async function harness({ navigation = false, preparation = false, preview = fals
     ["password", "unrelated-secret"], ["passwordConfirmation", "unrelated-secret"],
     ["passwordVisible", true], ["encryptNames", true]]) create.options.edit({ kind, value }, initialContext, () => {});
   create.sources = [{ path: "/unrelated", kind: "folder" }];
-  create.selected = ["/unrelated"];
+  create.selectAll(true);
   context.recoverySession = new RecoverySession({ read: () => ({ active: false, mode: context.mode, generation: 0,
     archive: context.currentArchive, tasks: [], selection: [], platform: "macos", level: 6, profile: "Balanced" }), notice: context.showNotice });
   context.recoverySession.selectSource("/unrelated/recovery.zip", "/unrelated/recovery.par2");
@@ -339,7 +339,7 @@ test("creation review respects format variants, current platform capability and 
     assert.ok(captured);
     const { password, ...options } = captured;
     return plain({ sources: run.create.sources,
-      selectedSources: run.create.selected, preset: run.context.presets.selection("create").id,
+      selectedSources: [...run.create.selected], preset: run.context.presets.selection("create").id,
       touched: run.create.options.state.touched, advanced: run.create.advancedOpen,
       section: run.create.section, hasPassword: Boolean(password), options });
   };
@@ -874,14 +874,86 @@ test("create source choosing retains new sources, ignores stale errors and clear
   }
 });
 
+async function workspaceRenderer() {
+  const { render } = await server.ssrLoadModule("svelte/server");
+  const { default: CreateWorkspace } = await server.ssrLoadModule("/src/components/CreateWorkspace.svelte");
+  return (run, variant) => render(CreateWorkspace, { props: { variant, session: run.create } }).body;
+}
+
+test("a mixed-folder preview matches the save dialog and selection only controls removal", async () => {
+  const { run } = await creationPreparation({ automaticDestination: true });
+  const create = run.create;
+  assert.equal(create.view.outputPreview(), "/original/archive.zip");
+  create.appendSources(["/elsewhere/report.txt"], "file");
+  create.toggleSelection("/elsewhere/report.txt");
+  assert.match(create.view.outputPreview(), /different folders.*archive\.zip/);
+  await create.review();
+  assert.ok(run.calls.some(([kind]) => kind === "save"));
+  assert.deepEqual(create.preflight.state.pending.spec.inputs, [...taskSpec().inputs, "/elsewhere/report.txt"]);
+});
+
+test("invalid custom compression cancels stale plans and links both layouts to the field error", async () => {
+  const { run } = await creationPreparation();
+  const render = await workspaceRenderer();
+  const create = run.create;
+  create.updateCustomLevel("6");
+  await create.review();
+  const pending = create.preflight.state.pending;
+  assert.ok(pending);
+  create.chooseFormat("zip");
+  create.chooseProfile("custom");
+  assert.equal(create.preflight.state.pending, pending, "reselecting the same options preserves the review");
+  create.advancedOpen = false;
+  for (const value of ["10", ""]) {
+    create.updateCustomLevel(value);
+    assert.equal(create.preflight.state.pending, null);
+    create.chooseProfile("custom");
+    run.setScreen("browse");
+    run.setScreen("create");
+    assert.equal(create.captureRun(), null);
+    assert.match(create.saveIssue(), /1 to 9/);
+    assert.equal(create.section, "compression");
+    assert.equal(create.advancedOpen, false);
+    for (const variant of ["modern", "classic"]) {
+      const body = render(run, variant);
+      const number = body.match(/<input[^>]*custom-level-number[^>]*>/)?.[0];
+      assert.match(number, new RegExp(`value="${value}"`));
+      assert.match(number, new RegExp(`aria-describedby="custom-create-level-error-${variant}"`));
+      assert.match(body.match(/<input[^>]*custom-level-range[^>]*>/)?.[0], /value="6"/);
+      assert.match(body, /data-custom-level-error[^>]*>Use a compression level from 1 to 9/);
+    }
+  }
+  create.updateCustomLevel("6");
+  assert.equal(create.saveIssue(), "");
+  assert.equal(create.captureRun().level, 6);
+  create.updateCustomLevel("");
+  create.chooseProfile("balanced");
+  assert.ok(create.captureRun());
+  create.updateCustomLevel("7");
+  assert.equal(create.captureRun().level, 7);
+});
+
+test("both layouts keep original file warnings visible and require verification even with completion options closed", async () => {
+  const { run } = await creationPreparation();
+  const render = await workspaceRenderer();
+  run.create.edit({ kind: "contentPolicy", value: "keep_all_files" });
+  run.create.edit({ kind: "testAfterCreate", value: false });
+  run.create.edit({ kind: "postSuccess", value: "trash_source" });
+  for (const variant of ["modern", "classic"]) {
+    const body = render(run, variant);
+    const disclosure = body.match(/<details[^>]*create-completion-options[^>]*>[\s\S]*?<\/details>/)?.[0];
+    assert.match(disclosure, /<summary>[\s\S]*Full integrity test.*Trash[\s\S]*<\/summary>/);
+    const testControl = disclosure.match(/<input[^>]*create-integrity-test[^>]*>/)?.[0];
+    assert.match(testControl, /\bchecked\b/);
+    assert.match(testControl, /\bdisabled\b/);
+    assert.ok(body.indexOf("create-output-warning") > body.indexOf(disclosure) + disclosure.length);
+  }
+});
+
 test("same-page creation completes all checks, cancels cleanly and retains an in-flight submission when navigation is requested", async (t) => {
   const originalSetTimeout = globalThis.setTimeout;
   t.after(() => { globalThis.setTimeout = originalSetTimeout; });
-  const { render } = await server.ssrLoadModule("svelte/server");
-  const { default: CreateWorkspace } = await server.ssrLoadModule("/src/components/CreateWorkspace.svelte");
-  const workspaceBody = (run, variant) => render(CreateWorkspace, {
-    props: { variant, session: run.create },
-  }).body;
+  const workspaceBody = await workspaceRenderer();
   const { run } = await creationPreparation();
   const primaryButton = (body) => body.match(/<button\b[^>]*id="create-primary-source-action"[^>]*>[\s\S]*?<\/button>/)?.[0];
   assert.match(primaryButton(workspaceBody(run, "modern")), /Review and create/);
@@ -932,9 +1004,12 @@ test("same-page creation completes all checks, cancels cleanly and retains an in
   assert.equal(run.create.preflight.state.phase, "ready");
   assert.equal(run.create.preflight.state.pending, null);
   assert.equal(run.create.sources.length, 0);
-  const emptyWorkspace = workspaceBody(run, "modern");
-  assert.match(primaryButton(emptyWorkspace), /Add files/);
-  assert.doesNotMatch(emptyWorkspace, /workspace-action-bar/);
+  for (const variant of ["modern", "classic"]) {
+    const emptyWorkspace = workspaceBody(run, variant);
+    assert.match(primaryButton(emptyWorkspace), /Add files/);
+    assert.doesNotMatch(primaryButton(emptyWorkspace), /\bdisabled\b/);
+    assert.doesNotMatch(emptyWorkspace, /workspace-action-bar/);
+  }
   assert.deepEqual(JSON.parse(JSON.stringify(submitted)), taskSpec({ split_size: null, split_mode: "generic",
     replacement_guard: "current-output" }));
 

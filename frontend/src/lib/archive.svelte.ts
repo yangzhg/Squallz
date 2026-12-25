@@ -73,6 +73,33 @@ function markValidationArchiveCall(kind: ValidationArchiveCallKind): void {
   counters[kind] += 1;
 }
 
+// Build off-store so a cancelled range never publishes partial rows or totals.
+class RowSelection {
+  readonly paths: Set<string>;
+  private bytes: number;
+  private folders: number;
+
+  constructor(previous?: RowSelection) {
+    this.paths = new Set(previous?.paths);
+    this.bytes = previous?.bytes ?? 0;
+    this.folders = previous?.folders ?? 0;
+  }
+
+  get sizeInBytes() {
+    // Directory rows do not include the size of their descendants.
+    return this.folders ? null : this.bytes;
+  }
+
+  add(row: EntryDto, toggle = false) {
+    const present = this.paths.has(row.path);
+    if (present && !toggle) return;
+    if (present) this.paths.delete(row.path);
+    else this.paths.add(row.path);
+    if (row.entry_type === "dir") this.folders += present ? -1 : 1;
+    else this.bytes += present ? -row.size : row.size;
+  }
+}
+
 const store = $state({
   info: null as ArchiveInfo | null,
   /** Breadcrumb segments below the archive name */
@@ -84,14 +111,12 @@ const store = $state({
   directorySort: null as ArchiveSort | null,
   searchSort: null as ArchiveSort | null,
   filterPending: false,
-  /** Selected full paths (dirs end with `/`) */
-  selected: new Set<string>(),
+  selection: new RowSelection(),
   /** Invalidates pending selection requests after any later selection change. */
   selectionGeneration: 0,
   selectionAnchor: null as SelectionAnchor | null,
   /** Dev preview-only full row tree used to exercise folder navigation without IPC. */
   previewRows: null as EntryDto[] | null,
-  selectedSize: 0,
   /** Bumped on every navigation/filter change to drop stale responses */
   generation: 0,
   /** Most recent failure while listing a directory or searching the archive. */
@@ -218,17 +243,17 @@ export function filterPending(): boolean {
 }
 
 export function selectedPaths(): ReadonlySet<string> {
-  return store.selected;
+  return store.selection.paths;
 }
 
 export function allCurrentRowsSelected(): boolean {
   // Directory and search rows have unique full paths. Selection is scoped to this view,
   // including rows read transiently for a range and never retained in the page cache.
-  return store.total > 0 && store.selected.size === store.total;
+  return store.total > 0 && store.selection.paths.size === store.total;
 }
 
-export function selectedSize(): number {
-  return store.selectedSize;
+export function selectedSize(): number | null {
+  return store.selection.sizeInBytes;
 }
 
 export function openPasswordPrompt(): { path: string; wrong: boolean; encoding: string | null; refresh: boolean } | null {
@@ -1061,28 +1086,22 @@ function anchorSelectionRow(row: EntryDto, index?: number): EntryDto | null {
 export function selectRow(row: EntryDto, index?: number): void {
   const current = anchorSelectionRow(row, index);
   if (!current) return;
-  store.selected = new Set([current.path]);
-  store.selectedSize = current.size;
+  const selection = new RowSelection();
+  selection.add(current);
+  store.selection = selection;
 }
 
 export function toggleSelect(row: EntryDto, index?: number): void {
   const current = anchorSelectionRow(row, index);
   if (!current) return;
-  const selected = new Set(store.selected);
-  if (selected.has(current.path)) {
-    selected.delete(current.path);
-    store.selectedSize -= current.size;
-  } else {
-    selected.add(current.path);
-    store.selectedSize += current.size;
-  }
-  store.selected = selected;
+  const selection = new RowSelection(store.selection);
+  selection.add(current, true);
+  store.selection = selection;
 }
 
 export function clearSelection(): void {
   store.selectionGeneration += 1;
-  store.selected = new Set();
-  store.selectedSize = 0;
+  store.selection = new RowSelection();
   store.selectionAnchor = null;
 }
 
@@ -1090,18 +1109,11 @@ export function clearSelection(): void {
 export function selectAllLoaded(): void {
   if (store.filterPending) return;
   store.selectionGeneration += 1;
-  const selected = new Set(store.selected);
-  let selectedSize = store.selectedSize;
+  const selection = new RowSelection(store.selection);
   for (const page of store.pages.values()) {
-    for (const row of page) {
-      if (!selected.has(row.path)) {
-        selected.add(row.path);
-        selectedSize += row.size;
-      }
-    }
+    for (const row of page) selection.add(row);
   }
-  store.selected = selected;
-  store.selectedSize = selectedSize;
+  store.selection = selection;
 }
 
 /** Selects the current directory or search result using bounded page batches. */
@@ -1146,18 +1158,13 @@ async function selectRowsInRange(
   const dirPrefix = currentPrefix();
   const total = store.total;
   const rangeCount = last - first + 1;
-  const selected = new Set<string>(additive ? store.selected : []);
-  let selectedSize = additive ? store.selectedSize : 0;
+  const selection = new RowSelection(additive ? store.selection : undefined);
   let loaded = 0;
   const isCurrent = () => generation === store.generation
     && selectionGeneration === store.selectionGeneration;
 
   const addRows = (rows: readonly EntryDto[]) => {
-    for (const row of rows) {
-      if (selected.has(row.path)) continue;
-      selected.add(row.path);
-      selectedSize += row.size;
-    }
+    for (const row of rows) selection.add(row);
     loaded += rows.length;
     onProgress?.(loaded, rangeCount);
   };
@@ -1207,8 +1214,7 @@ async function selectRowsInRange(
 
   if (!isCurrent()) return "stale";
   if (loaded !== rangeCount) return "failed";
-  store.selected = selected;
-  store.selectedSize = selectedSize;
+  store.selection = selection;
   store.selectionAnchor = anchor;
   store.selectionGeneration += 1;
   return "selected";
@@ -1304,7 +1310,6 @@ export function installArchivePreview(
   options?: {
     dirs?: string[];
     selected?: string[];
-    selectedSize?: number;
     filter?: string;
     total?: number;
     pages?: Map<number, EntryDto[]>;
@@ -1325,25 +1330,18 @@ export function installArchivePreview(
   store.filter = options?.filter ?? "";
   store.filterPending = false;
   const requested = new Set(options?.selected);
-  const selected = new Set<string>();
-  let selectedSize = 0;
+  const selection = new RowSelection();
   if (requested.size) {
     for (const page of store.pages.values()) {
-      for (const row of page) {
-        if (requested.delete(row.path)) {
-          selected.add(row.path);
-          selectedSize += row.size;
-        }
-      }
+      for (const row of page) if (requested.has(row.path)) selection.add(row);
     }
   }
-  store.selected = selected;
+  store.selection = selection;
   store.selectionGeneration += 1;
   store.selectionAnchor = null;
   store.previewRows = options?.previewRows ?? null;
   clearBrowseError();
   clearArchiveRefreshStatus();
-  store.selectedSize = options?.selectedSize ?? selectedSize;
   store.generation += 1;
   store.encodingOverride = info.encoding_override;
   store.passwordPrompt = null;

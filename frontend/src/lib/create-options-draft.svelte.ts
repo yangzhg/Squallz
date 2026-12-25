@@ -85,6 +85,7 @@ export class CreateOptionsDraft {
   get #state(): CreateOptionsState { return this.#output.state; }
   get state(): Readonly<CreateOptionsState> { return this.#state; }
   get compressionLevel(): number { return this.#output.compressionLevel; }
+  get levelIssue() { return this.#output.levelIssue; }
   get splitSize(): number | null { return this.#output.splitSize; }
   get excludeRules(): string[] { return parseDelimitedRules(this.#state.excludeText); }
   get effectiveTestAfterCreate(): boolean { return this.#state.testAfterCreate || this.#state.postSuccess === "trash_source"; }
@@ -106,9 +107,9 @@ export class CreateOptionsDraft {
   edit(edit: CreateDraftEdit, context: CreateDraftContext, beforeEdit: () => void): CreateDraftChange {
     const issue = this.#editIssue(edit, context);
     if (issue) return rejected(issue);
-    if (edit.kind === "customLevel" && !this.#output.validateLevel(edit.value)) return rejected("custom_level_invalid");
     const state = this.#state;
-    if ((edit.kind === "contentPolicy" || edit.kind === "destinationBase" || edit.kind === "completion"
+    if ((edit.kind === "profile" || edit.kind === "format" || edit.kind === "sqzInnerFormat"
+      || edit.kind === "contentPolicy" || edit.kind === "destinationBase" || edit.kind === "completion"
       || edit.kind === "postSuccess" || edit.kind === "testAfterCreate") && state[edit.kind] === edit.value) {
       return { changed: false };
     }
@@ -154,6 +155,7 @@ export class CreateOptionsDraft {
       case "sqzInnerFormat": state.sqzInnerFormat = edit.value; break;
       default: this.#output.edit(edit);
     }
+    if (edit.kind === "customLevel" && this.levelIssue) return rejected(this.levelIssue);
     state.touched = true;
     return this.#normalize(edit.kind === "contentPolicy" || edit.kind === "excludeText",
       edit.kind === "splitPreset" || edit.kind === "customSplitAmount" || edit.kind === "customSplitUnit"
@@ -174,7 +176,7 @@ export class CreateOptionsDraft {
   }
   validate(capability: SfxCreateCapabilityDto): CreateDraftIssue | null {
     this.#state.validationAttempted = true;
-    const inputIssue = this.passwordIssue ?? this.splitIssue;
+    const inputIssue = this.levelIssue ?? this.passwordIssue ?? this.splitIssue;
     if (inputIssue) return inputIssue;
     if (this.#state.sfxEnabled) {
       if (!capability.available) return "sfx_unavailable";
@@ -277,7 +279,7 @@ export class CreateOptionsDraft {
   #restore(options: RestoredOptions): CreateDraftChange {
     const { volumes, ...fields } = options;
     this.#output.clearCredentials();
-    Object.assign(this.#state, fields, { profile: "custom", customLevelInvalid: false,
+    Object.assign(this.#state, fields, { profile: "custom", invalidLevelInput: null,
       overwritePolicy: options.destinationBase === "ask" ? "ask" : "rename", validationAttempted: false });
     this.#output.restoreSplitSize(volumes.kind === "single" ? null : volumes.size_bytes, true);
     return this.#normalize(true, true);

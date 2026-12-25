@@ -119,6 +119,7 @@ export interface ArchiveBrowserView {
   structureWarning: string | null;
   recovery: ArchiveBrowseRecoveryState;
   selection: {
+    count: number;
     checked: boolean;
     mixed: boolean;
     disabled: boolean;

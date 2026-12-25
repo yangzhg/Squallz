@@ -110,6 +110,23 @@ test("opening a context menu selects only an unselected target and preserves a s
   }
 });
 
+test("a directory makes the byte total unknown until the last directory is deselected", async () => {
+  await withArchive(async (archive) => {
+    const folder = (name) => ({ ...rows[0], path: name + "/", display: name, entry_type: "dir", size: 0 });
+    const entries = [folder("reports"), rows[1], folder("notes"), { ...rows[2], size: 0 }];
+    archive.installArchivePreview(info(entries.length), entries, { previewRows: entries });
+    archive.selectRow(entries[0], 0);
+    assert.equal(archive.selectedSize(), null);
+    assert.equal(await archive.selectRangeTo(entries[2], 2), "selected");
+    archive.toggleSelect(entries[0], 0);
+    assert.equal(archive.selectedSize(), null);
+    archive.toggleSelect(entries[2], 2);
+    assert.equal(archive.selectedSize(), rows[1].size);
+    archive.selectRow(entries[3], 3);
+    assert.equal(archive.selectedSize(), 0);
+  });
+});
+
 test("single-entry rename accepts a file or folder but rejects mixed selections", async () => {
   await withArchive(async (archive) => {
     const folder = { ...rows[0], path: "folder/", display: "folder", entry_type: "dir", size: 0 };
@@ -377,7 +394,7 @@ test("single rows, checkboxes, full selection, and navigation share range anchor
     assert.equal(archive.allCurrentRowsSelected(), true);
     assert.equal(await archive.selectRangeTo(entries[0], 0), "selected");
     assert.deepEqual([...archive.selectedPaths()], ["folder/"]);
-    assert.equal(archive.selectedSize(), 0);
+    assert.equal(archive.selectedSize(), null);
     archive.clearSelection();
     assert.equal(await archive.selectRangeTo(entries[3], 3), "selected");
     assert.deepEqual([...archive.selectedPaths()], [entries[3].path]);
@@ -439,8 +456,10 @@ test("archive selection styles retain usable rows and avoid browser text selecti
   assert.equal(workspace["overflow-y"], "auto");
   assert.equal(workspace["overflow-x"], "hidden");
   assert.match(workspace["grid-template-rows"], /minmax\(var\(--archive-list-min-height\), 1fr\)/u);
-  const hint = declarations(".archive-selection-hint");
+  const clear = declarations(".selection-clear");
   for (const property of ["padding", "color", "background", "font-size", "line-height"]) {
-    assert.match(hint[property], /var\(--/u);
+    assert.match(clear[property], /var\(--/u);
   }
+  assert.equal(clear["min-height"], "var(--control-height-compact)");
+  assert.equal(declarations(".app-notice")["pointer-events"], "none");
 });

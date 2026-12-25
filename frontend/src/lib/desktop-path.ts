@@ -52,20 +52,14 @@ export function desktopDirname(path: string, platform: DesktopPathPlatform): str
   return source.slice(0, index);
 }
 
-export function sameDesktopPath(
-  left: string,
-  right: string,
-  platform: DesktopPathPlatform,
-): boolean {
-  const normalize = (value: string) => withoutTrailingSeparators(
-    platform === "windows" ? canonicalWindowsPath(value) : value,
-    platform,
-  );
-  const leftPath = normalize(left);
-  const rightPath = normalize(right);
-  return platform === "windows"
-    ? leftPath.toLowerCase() === rightPath.toLowerCase()
-    : leftPath === rightPath;
+export function desktopPathKey(path: string, platform: DesktopPathPlatform): string {
+  const normalized = platform === "windows" ? canonicalWindowsPath(path) : path;
+  const trimmed = withoutTrailingSeparators(normalized, platform);
+  return platform === "windows" ? trimmed.toLowerCase() : trimmed;
+}
+
+export function sameDesktopPath(left: string, right: string, platform: DesktopPathPlatform): boolean {
+  return desktopPathKey(left, platform) === desktopPathKey(right, platform);
 }
 
 export function normalizeDesktopFolder(

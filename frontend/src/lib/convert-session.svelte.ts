@@ -91,7 +91,7 @@ export class ConvertSession implements ConvertRouteHandle {
     this.archiveIdentity = identity;
     this.resetPreflight(true);
     this.draft.format = suggestedConvertTargetFormat(archive?.format);
-    this.draft.customLevelInvalid = false;
+    this.draft.invalidLevelInput = null;
     this.resetOutputOptions();
   }
 
@@ -248,7 +248,7 @@ export class ConvertSession implements ConvertRouteHandle {
   }
 
   private levelError(): string {
-    return this.draft.customLevelInvalid ? this.optionIssue("custom_level_invalid") : "";
+    return this.optionIssue(this.output.levelIssue);
   }
 
   private editOutput(edit: OutputOptionEdit): void {
@@ -256,9 +256,7 @@ export class ConvertSession implements ConvertRouteHandle {
       : edit.kind === "splitMode" && edit.value === "native" && this.output.nativeSplitKind === null
         ? "native_layout_unavailable" : null;
     if (issue) { this.bridge.showNotice(this.optionIssue(issue)); return; }
-    if (edit.kind === "customLevel" && !this.output.validateLevel(edit.value)) return;
     this.output.edit(edit);
-    if (edit.kind === "profile") this.draft.customLevelInvalid = false;
   }
 
   private resetOutputOptions(): void {
@@ -545,7 +543,7 @@ export class ConvertSession implements ConvertRouteHandle {
     this.draft.format = format;
     this.draft.profile = "custom";
     this.draft.customLevel = draft.level;
-    this.draft.customLevelInvalid = false;
+    this.draft.invalidLevelInput = null;
     this.suggestedDestination = draft.dest;
     this.draft.splitMode = draft.split_mode;
     this.output.restoreSplitSize(draft.split_size === null ? null : String(draft.split_size), false);
@@ -672,7 +670,7 @@ export class ConvertSession implements ConvertRouteHandle {
         method: this.methodLabel(),
         custom: this.draft.profile === "custom"
           ? {
-              value: this.draft.customLevel,
+              value: this.draft.invalidLevelInput ?? this.draft.customLevel,
               error: this.levelError(),
               disabled: Boolean(lockedReason),
               title: lockedReason,

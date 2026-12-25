@@ -1,82 +1,5 @@
 <script lang="ts" module>
-  import type { FormatCapabilityCard } from "../lib/ui-model";
-  import type { ComponentProps } from "svelte";
-
-  type ArchivePresetPickerComponent = typeof import("./ArchivePresetPicker.svelte").default;
-  type CreateContentPolicyOptionsComponent = typeof import("./CreateContentPolicyOptions.svelte").default;
-  type CreateOutputOptionsComponent = typeof import("./CreateOutputOptions.svelte").default;
-  type CreatePlanReviewComponent = typeof import("./CreatePlanReview.svelte").default;
-  type CreatePreflightStatusComponent = typeof import("./CreatePreflightStatus.svelte").default;
-  type CreateProtectionOptionsComponent = typeof import("./CreateProtectionOptions.svelte").default;
-  type CreateSetupSummaryComponent = typeof import("./CreateSetupSummary.svelte").default;
-  type CreateSfxOptionsComponent = typeof import("./CreateSfxOptions.svelte").default;
-
   export type CreateWorkspaceVariant = "modern" | "classic";
-
-  export interface CreateWorkspaceChoice {
-    id: string;
-    label: string;
-    selected: boolean;
-    disabled: boolean;
-    title: string;
-    ariaLabel: string;
-    onSelect: () => void;
-  }
-
-  export interface CreateWorkspaceSurface {
-    onReady?: () => void;
-    tr: (key: string, fallback?: string) => string;
-    profiles: CreateWorkspaceChoice[];
-    formats: CreateWorkspaceChoice[];
-    formatNote: string;
-    sqzPayload: {
-      label: string;
-      options: CreateWorkspaceChoice[];
-    } | null;
-    compression: {
-      level: number;
-      detail: string;
-      method: string;
-      custom: {
-        value: number;
-        error: string;
-        disabled: boolean;
-        title: string;
-        rangeAriaLabel: string;
-        numberAriaLabel: string;
-        onInput: (event: Event) => void;
-        onChange: (event: Event) => void;
-      } | null;
-    };
-    setupSummary: ComponentProps<CreateSetupSummaryComponent>;
-    preset: ComponentProps<ArchivePresetPickerComponent>;
-    output: ComponentProps<CreateOutputOptionsComponent>;
-    content: ComponentProps<CreateContentPolicyOptionsComponent>;
-    recovery: {
-      capability: string;
-      disabled: boolean;
-      disabledReason: string;
-      onOpen: () => void;
-    };
-    sfx: ComponentProps<CreateSfxOptionsComponent>;
-    protection: ComponentProps<CreateProtectionOptionsComponent>;
-    showPreflight: boolean;
-    preflight: ComponentProps<CreatePreflightStatusComponent>;
-    review: ComponentProps<CreatePlanReviewComponent> | null;
-    classic: {
-      archiveName: string;
-      activeSection: string;
-      sections: Array<{
-        id: string;
-        label: string;
-        targetId: string;
-        onSelect: () => void;
-      }>;
-      recoveryCapability: string;
-      updateMode: string;
-      featuredFormats: FormatCapabilityCard[];
-    };
-  }
 </script>
 
 <script lang="ts">
@@ -93,36 +16,85 @@
   import CreateSfxOptions from "./CreateSfxOptions.svelte";
   import Icon from "./Icon.svelte";
 
-  let {
-    variant,
-    session,
-  }: {
-    variant: CreateWorkspaceVariant;
-    session: CreateSession;
-  } = $props();
+  let { variant, session }: { variant: CreateWorkspaceVariant; session: CreateSession } = $props();
+  let classic = $derived(variant === "classic");
   let surface = $derived(session.view.surface(variant));
-  let reviewReason = $derived(session.sources.length === 0
-    ? surface.tr("gui.create.sources.add_before_review")
-    : session.configurationPending
-      ? session.view.configurationPendingMessage()
-      : session.view.sourcesLockedReason());
+  let reviewReason = $derived(session.configurationPending
+    ? session.view.configurationPendingMessage()
+    : session.view.sourcesLockedReason());
   onMount(() => surface.onReady?.());
 </script>
 
+{#snippet choices(items: typeof surface.formats, label: string, modernClass: string)}
+  <div class={classic ? "classic-segments" : modernClass} role="group" aria-label={label}>
+    {#each items as item (item.id)}
+      <button
+        type="button"
+        class:active={classic && item.selected}
+        class:selected={!classic && item.selected}
+        aria-pressed={item.selected}
+        disabled={item.disabled}
+        title={item.title}
+        aria-label={item.ariaLabel}
+        onclick={item.onSelect}
+      >{item.label}</button>
+    {/each}
+  </div>
+{/snippet}
+
+{#snippet payloadOptions()}
+  {#if surface.sqzPayload}
+    <div class={classic ? "classic-label" : "field-label"}>{surface.sqzPayload.label}</div>
+    {@render choices(surface.sqzPayload.options, surface.sqzPayload.label, "format-segments")}
+  {/if}
+{/snippet}
+
+{#snippet customLevel()}
+  {#if surface.compression.custom}
+    {@const custom = surface.compression.custom}
+    {@const errorId = `custom-create-level-error-${variant}`}
+    {@const control = {
+      min: 1, max: 9, disabled: custom.disabled, title: custom.title,
+      oninput: (event: Event) => session.updateLevelFromInput(event),
+      onchange: (event: Event) => session.updateLevelFromInput(event, true),
+    }}
+    {#if classic}<div class="classic-label">{surface.tr("gui.create.custom_level")}</div>{/if}
+    <div>
+      <div class={classic ? "classic-input classic-custom-level" : "custom-level-row"}>
+        <input class="custom-level-range" type="range" value={surface.compression.level} {...control} aria-label={custom.rangeAriaLabel} />
+        <input
+          class="custom-level-number create-option-input"
+          class:invalid={Boolean(custom.error)}
+          type="number"
+          value={custom.value}
+          inputmode="numeric"
+          {...control}
+          aria-label={custom.numberAriaLabel}
+          aria-invalid={Boolean(custom.error)}
+          aria-describedby={custom.error ? errorId : undefined}
+        />
+      </div>
+      {#if custom.error}
+        <small id={errorId} class="custom-level-error" role="status" data-custom-level-error>{custom.error}</small>
+      {/if}
+    </div>
+  {/if}
+{/snippet}
+
 {#snippet createAction()}
-  {#if !surface.review && (variant === "classic" || session.sources.length > 0)}
-    <footer class="workspace-action-bar" class:classic={variant === "classic"}>
+  {#if !surface.review && session.sources.length > 0}
+    <footer class="workspace-action-bar" class:classic>
       <div class="workspace-action-summary">
         <span>{surface.tr("gui.create.output.preview")}</span>
-        <strong>{surface.output.outputPreview}</strong>
+        <strong>{surface.outputPreview}</strong>
         <small>{reviewReason || surface.tr("gui.create.sources.review_hint")}</small>
       </div>
       <button
         id="create-primary-source-action"
         type="button"
-        class:primary={variant === "modern"}
-        class:classic-primary={variant === "classic"}
-        disabled={session.view.startDisabled()}
+        class:primary={!classic}
+        class:classic-primary={classic}
+        disabled={Boolean(reviewReason)}
         aria-busy={session.preflight.busy()}
         title={reviewReason}
         onclick={() => void session.review()}
@@ -131,111 +103,34 @@
   {/if}
 {/snippet}
 
-{#if variant === "modern"}
+{#if !classic}
   <div class="create-sheet modern-create">
-    <CreateSourceList variant="modern" {session} />
+    <CreateSourceList {variant} {session} />
 
     <div class="create-workflow">
       <section class="create-main-panel">
         <div class="create-core-settings">
           <section class="create-choice-group" aria-labelledby="create-format-heading">
             <h2 id="create-format-heading">{surface.tr("gui.create.archive_format")}</h2>
-            <div class="format-segments" role="group" aria-labelledby="create-format-heading">
-              {#each surface.formats as format (format.id)}
-                <button
-                  class:selected={format.selected}
-                  aria-pressed={format.selected}
-                  disabled={format.disabled}
-                  title={format.title}
-                  aria-label={format.ariaLabel}
-                  onclick={format.onSelect}
-                >{format.label}</button>
-              {/each}
-            </div>
+            {@render choices(surface.formats, surface.tr("gui.create.archive_format"), "format-segments")}
             <p class="format-note">{surface.formatNote}</p>
-
-            {#if surface.sqzPayload}
-              <div class="field-label">{surface.sqzPayload.label}</div>
-              <div class="format-segments" role="group" aria-label={surface.sqzPayload.label}>
-                {#each surface.sqzPayload.options as option (option.id)}
-                  <button
-                    type="button"
-                    class:selected={option.selected}
-                    aria-pressed={option.selected}
-                    disabled={option.disabled}
-                    title={option.title}
-                    aria-label={option.ariaLabel}
-                    onclick={option.onSelect}
-                  >{option.label}</button>
-                {/each}
-              </div>
-            {/if}
-
+            {@render payloadOptions()}
             <small class="create-format-limit" title={surface.tr("gui.create.rar_not_launch_claim")}>{surface.tr("gui.create.rar_read_only")}</small>
           </section>
           <section class="create-choice-group" aria-labelledby="create-level-heading">
             <h2 id="create-level-heading">{surface.tr("gui.create.compression_presets")}</h2>
-            <div class="preset-row" role="group" aria-labelledby="create-level-heading">
-              {#each surface.profiles as profile (profile.id)}
-                <button
-                  class:selected={profile.selected}
-                  aria-pressed={profile.selected}
-                  disabled={profile.disabled}
-                  title={profile.title}
-                  aria-label={profile.ariaLabel}
-                  onclick={profile.onSelect}
-                >{profile.label}</button>
-              {/each}
-            </div>
-
+            {@render choices(surface.profiles, surface.tr("gui.create.compression_presets"), "preset-row")}
             <div class="level-control">
               <div>
                 <strong>{surface.tr("gui.create.compression_level").replace("{level}", String(surface.compression.level))}</strong>
                 <span>{surface.compression.detail}</span>
               </div>
-              {#if surface.compression.custom}
-                <div class="custom-level-row">
-                  <input
-                    class="custom-level-range"
-                    type="range"
-                    min="1"
-                    max="9"
-                    value={surface.compression.custom.value}
-                    disabled={surface.compression.custom.disabled}
-                    title={surface.compression.custom.title}
-                    aria-label={surface.compression.custom.rangeAriaLabel}
-                    oninput={surface.compression.custom.onInput}
-                    onchange={surface.compression.custom.onChange}
-                  />
-                  <input
-                    class="custom-level-number"
-                    class:invalid={surface.compression.custom.error.length > 0}
-                    type="number"
-                    min="1"
-                    max="9"
-                    step="1"
-                    inputmode="numeric"
-                    value={surface.compression.custom.value}
-                    disabled={surface.compression.custom.disabled}
-                    title={surface.compression.custom.title}
-                    aria-label={surface.compression.custom.numberAriaLabel}
-                    aria-invalid={surface.compression.custom.error ? "true" : "false"}
-                    aria-describedby={surface.compression.custom.error ? "custom-create-level-error-modern" : undefined}
-                    oninput={surface.compression.custom.onInput}
-                    onchange={surface.compression.custom.onChange}
-                  />
-                </div>
-                {#if surface.compression.custom.error}
-                  <small id="custom-create-level-error-modern" class="custom-level-error" role="status" data-custom-level-error>
-                    {surface.compression.custom.error}
-                  </small>
-                {/if}
-              {/if}
+              {@render customLevel()}
             </div>
           </section>
         </div>
 
-        <CreateOutputOptions {...surface.output} showOutputPreview={session.sources.length === 0} />
+        <CreateOutputOptions {variant} {session} outputPreview={surface.outputPreview} />
 
         <details class="create-advanced-disclosure" bind:open={session.advancedOpen}>
           <summary>
@@ -267,10 +162,7 @@
           </div>
         </details>
 
-        <details class="workspace-summary-disclosure">
-          <summary><strong>{surface.setupSummary.heading}</strong><Icon name="chevron-down" size={16} class="create-advanced-chevron" /></summary>
-          <CreateSetupSummary {...surface.setupSummary} />
-        </details>
+        <CreateSetupSummary {...surface.setupSummary} />
 
         {#if surface.showPreflight && (!surface.review || surface.review.busy)}
           <CreatePreflightStatus {...surface.preflight} />
@@ -288,19 +180,19 @@
     <section class="classic-property-sheet classic-create">
       <header>
         <div>
-          <h1>{surface.tr("gui.create.add_to_archive")}</h1>
-          <p>{surface.tr("gui.create.classic_intro")}</p>
+          <h1>{surface.tr("gui.screen.create")}</h1>
+          <p>{surface.tr(session.sources.length ? "gui.create.real_preflight_body" : "gui.create.sources.empty_body")}</p>
         </div>
       </header>
-      <CreateSourceList variant="classic" {session} />
+      <CreateSourceList {variant} {session} />
 
       <div class="classic-tabs" role="group" aria-label={surface.tr("gui.create.sections")}>
-        {#each surface.classic.sections as section (section.id)}
+        {#each surface.sections as section (section.id)}
           <button
             type="button"
-            class:active={surface.classic.activeSection === section.id}
-            aria-pressed={surface.classic.activeSection === section.id}
-            onclick={section.onSelect}
+            class:active={session.section === section.id}
+            aria-pressed={session.section === section.id}
+            onclick={() => session.showSection(section.id)}
           >{section.label}</button>
         {/each}
       </div>
@@ -309,111 +201,32 @@
         <div id="classic-create-general" class="classic-label classic-create-section-target">
           {surface.tr("gui.create.archive_name")}
         </div>
-        <div class="classic-input classic-copy-wrap">{surface.classic.archiveName}</div>
-        <CreateOutputOptions {...surface.output} />
+        <div class="classic-copy-wrap">{session.view.archivePreviewName()}</div>
         <div class="classic-label">{surface.tr("gui.create.archive_format")}</div>
-        <div class="classic-segments" aria-label={surface.tr("gui.create.classic_archive_format")}>
-          {#each surface.formats as format (format.id)}
-            <button
-              class:active={format.selected}
-              aria-pressed={format.selected}
-              disabled={format.disabled}
-              title={format.title}
-              aria-label={format.ariaLabel}
-              onclick={format.onSelect}
-            >{format.label}</button>
-          {/each}
-          <span
-            class="format-boundary-pill"
-            role="note"
-            title={surface.tr("gui.create.rar_not_launch_claim")}
-          >{surface.tr("gui.create.rar_read_only")}</span>
-        </div>
+        {@render choices(surface.formats, surface.tr("gui.create.classic_archive_format"), "format-segments")}
         <div class="classic-label">{surface.tr("gui.create.format_boundary")}</div>
-        <div class="classic-input accent classic-copy-wrap">{surface.formatNote}</div>
-        {#if surface.sqzPayload}
-          <div class="classic-label">{surface.sqzPayload.label}</div>
-          <div class="classic-segments" role="group" aria-label={surface.sqzPayload.label}>
-            {#each surface.sqzPayload.options as option (option.id)}
-              <button
-                type="button"
-                class:active={option.selected}
-                aria-pressed={option.selected}
-                disabled={option.disabled}
-                title={option.title}
-                aria-label={option.ariaLabel}
-                onclick={option.onSelect}
-              >{option.label}</button>
-            {/each}
-          </div>
-        {/if}
+        <div class="classic-copy-wrap">
+          {surface.formatNote}
+          <small class="create-format-limit" title={surface.tr("gui.create.rar_not_launch_claim")}>{surface.tr("gui.create.rar_read_only")}</small>
+        </div>
+        {@render payloadOptions()}
+        <CreateOutputOptions {variant} {session} outputPreview={surface.outputPreview} />
         <div id="classic-create-compression" class="classic-label classic-create-section-target">
           {surface.tr("gui.create.compression_profile")}
         </div>
-        <div class="classic-segments classic-profile-segments">
-          {#each surface.profiles as profile (profile.id)}
-            <button
-              class:active={profile.selected}
-              aria-pressed={profile.selected}
-              disabled={profile.disabled}
-              title={profile.title}
-              aria-label={profile.ariaLabel}
-              onclick={profile.onSelect}
-            >{profile.label}</button>
-          {/each}
-        </div>
+        {@render choices(surface.profiles, surface.tr("gui.create.compression_profile"), "preset-row")}
         <div class="classic-label">{surface.tr("gui.create.compression_method")}</div>
-        <div class="classic-input classic-copy-wrap">{surface.compression.method}</div>
-        {#if surface.compression.custom}
-          <div class="classic-label">{surface.tr("gui.create.custom_level")}</div>
-          <div class="classic-input classic-custom-level">
-            <input
-              type="range"
-              min="1"
-              max="9"
-              value={surface.compression.custom.value}
-              disabled={surface.compression.custom.disabled}
-              title={surface.compression.custom.title}
-              aria-label={surface.compression.custom.rangeAriaLabel}
-              oninput={surface.compression.custom.onInput}
-              onchange={surface.compression.custom.onChange}
-            />
-            <input
-              type="number"
-              class:invalid={surface.compression.custom.error.length > 0}
-              min="1"
-              max="9"
-              step="1"
-              inputmode="numeric"
-              value={surface.compression.custom.value}
-              disabled={surface.compression.custom.disabled}
-              title={surface.compression.custom.title}
-              aria-label={surface.compression.custom.numberAriaLabel}
-              aria-invalid={surface.compression.custom.error ? "true" : "false"}
-              aria-describedby={surface.compression.custom.error ? "custom-create-level-error-classic" : undefined}
-              oninput={surface.compression.custom.onInput}
-              onchange={surface.compression.custom.onChange}
-            />
-          </div>
-          {#if surface.compression.custom.error}
-            <div></div>
-            <small
-              id="custom-create-level-error-classic"
-              class="classic-input custom-level-error"
-              role="status"
-              data-custom-level-error
-            >{surface.compression.custom.error}</small>
-          {/if}
-        {/if}
+        <div class="classic-copy-wrap">{surface.compression.method}</div>
+        {@render customLevel()}
         <CreateContentPolicyOptions {...surface.content} />
         <CreateSfxOptions {...surface.sfx} />
         <CreateProtectionOptions {...surface.protection} />
         <div id="classic-create-recovery" class="classic-label classic-create-section-target">
           {surface.tr("gui.recovery.title")}
         </div>
-        <div class="classic-input accent classic-copy-wrap">{surface.classic.recoveryCapability}</div>
+        <div class="classic-copy-wrap">{surface.recovery.capability}</div>
         <div class="classic-label">{surface.tr("gui.create.update_mode")}</div>
-        <div class="classic-input classic-copy-wrap">{surface.classic.updateMode}</div>
+        <div class="classic-copy-wrap">{surface.tr("gui.create.add_and_replace_files")}</div>
         <div id="classic-create-preflight" class="classic-create-preflight classic-create-section-target">
           <CreatePreflightStatus {...surface.preflight} />
         </div>
@@ -428,10 +241,7 @@
       <div class="classic-preset-wrap">
         <ArchivePresetPicker {...surface.preset} compact />
       </div>
-      <details class="workspace-summary-disclosure classic-create-summary-wrap">
-        <summary>{surface.setupSummary.heading}</summary>
-        <CreateSetupSummary {...surface.setupSummary} />
-      </details>
+      <CreateSetupSummary {...surface.setupSummary} />
       {@render createAction()}
     </section>
   </div>

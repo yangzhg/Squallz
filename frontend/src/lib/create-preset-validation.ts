@@ -3,6 +3,7 @@ import { maxArchivePresetExcludeRuleBytes, maxArchivePresetExcludeRules } from "
 import { tFallback as tr } from "./i18n.svelte";
 
 export function createPresetSaveIssue(options: CreateOptionsDraft, issueMessage: (issue: CreateDraftIssue) => string): string {
+  if (options.levelIssue) return issueMessage(options.levelIssue);
   if (options.state.postSuccess === "trash_source" && options.trashExcluded) return issueMessage("trash_excluded");
   if (options.splitIssue) return issueMessage(options.splitIssue);
   const rules = options.state.contentPolicy === "custom" ? options.excludeRules : [];

@@ -197,11 +197,15 @@ export class ExtractWorkspaceSession {
     }
   }
 
-  async start(): Promise<void> {
-    if (this.#disposed) return;
-    const reason = this.archiveRequiredReason || (this.choosing ? this.pickerWait : "")
+  get startPrerequisite(): string {
+    return this.archiveRequiredReason || (this.choosing ? this.pickerWait : "")
       || (this.state.scope === "selection" && this.state.selection.length === 0
         ? tr("gui.precondition.select_before_extract") : "");
+  }
+
+  async start(): Promise<void> {
+    if (this.#disposed) return;
+    const reason = this.startPrerequisite;
     if (reason) {
       this.port.notice(reason);
       return;
@@ -280,8 +284,8 @@ export class ExtractWorkspaceSession {
   }
   get spaceFailure(): string {
     const plan = this.plan.plan;
-    return plan ? tr("gui.error.disk_full.body")
-      .replace("{required}", formatBytes(plan.required_free_bytes)).replace("{available}", formatBytes(plan.available_bytes))
-      : tr("error.disk_full");
+    return plan ? tr("gui.error.disk_full.body", {
+      required: formatBytes(plan.required_free_bytes), available: formatBytes(plan.available_bytes),
+    }) : tr("error.disk_full");
   }
 }

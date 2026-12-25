@@ -10,7 +10,7 @@ export type ExtractPlanInput = Readonly<{
   encoding: string | null;
 }>;
 
-type ExtractPlanPhase = "idle" | "loading" | "ready" | "blocked" | "error";
+type ExtractPlanPhase = "idle" | "loading" | "ready" | "blocked" | "empty" | "error";
 type PlanRequest = {
   input: ExtractPlanInput;
   key: string;
@@ -34,7 +34,6 @@ function inputKey(input: ExtractPlanInput): string {
 export class ExtractPlanSession {
   #plan = $state<ExtractPlanPreflightDto | null>(null);
   #phase = $state<ExtractPlanPhase>("idle");
-  #errorKey = $state("");
   #key = "";
   #generation = 0;
   #timer: ReturnType<typeof setTimeout> | null = null;
@@ -49,7 +48,10 @@ export class ExtractPlanSession {
 
   get plan(): Readonly<ExtractPlanPreflightDto> | null { return this.#plan; }
   get phase() { return this.#phase; }
-  get errorKey() { return this.#errorKey; }
+  get errorKey() {
+    if (this.#phase === "empty") return "gui.extract.plan_empty";
+    return this.#phase === "error" ? "gui.extract.plan_unavailable_body" : "";
+  }
 
   matches(input: ExtractPlanInput | null): boolean {
     return input !== null && this.#key === inputKey(input);
@@ -60,7 +62,7 @@ export class ExtractPlanSession {
     const snapshot = { ...input, selection: input.selection === null ? null : [...input.selection] };
     const key = inputKey(snapshot);
     if (!force && key === this.#key) {
-      if ((this.#phase === "ready" || this.#phase === "blocked") && this.#plan) return Promise.resolve();
+      if (this.#plan || this.#phase === "empty") return Promise.resolve();
       const active = this.#active;
       if (active?.key === key && active.generation === this.#generation) return active.promise;
       const queued = this.#queued;
@@ -78,7 +80,6 @@ export class ExtractPlanSession {
     this.#key = key;
     this.#plan = null;
     this.#phase = "loading";
-    this.#errorKey = "";
     let resolveRequest: () => void = () => undefined;
     const promise = new Promise<void>((resolve) => { resolveRequest = resolve; });
     const request: PlanRequest = {
@@ -110,7 +111,6 @@ export class ExtractPlanSession {
     this.discardQueued();
     this.#plan = null;
     this.#phase = "idle";
-    this.#errorKey = "";
   }
 
   dispose(): void {
@@ -164,13 +164,16 @@ export class ExtractPlanSession {
         input.path, input.displayPath, input.dest, input.selection, input.smart, input.encoding, request.requestId,
       );
       if (!this.isCurrent(request)) return;
+      if (plan.entries === 0) {
+        this.#phase = "empty";
+        return;
+      }
       this.#plan = plan;
       this.#phase = plan.space_ok ? "ready" : "blocked";
     } catch {
       if (!this.isCurrent(request)) return;
       this.#plan = null;
       this.#phase = "error";
-      this.#errorKey = "gui.extract.plan_unavailable_body";
     }
   }
 }

@@ -5,6 +5,7 @@ import { createTestServer, englishTranslate } from "../../tests/runtime.mjs";
 import { evaluateFunctions, readSvelteScript } from "../../tests/source.mjs";
 
 const server = await createTestServer();
+const { default: Browser } = await server.ssrLoadModule("/src/components/ArchiveBrowser.svelte");
 test.after(() => server.close());
 const { archiveKeyboardTarget, archiveTabStopPath, focusVirtualArchiveRow, handleArchiveNavigationKey }
   = await server.ssrLoadModule("/src/lib/archive-keyboard.ts");
@@ -117,14 +118,11 @@ function archiveBrowserView() {
   return {
     rows, startIndex: 0, totalRows: 3, rowsPending: false, paddingTop: 0, paddingBottom: 0,
     sort: { key: "size", direction: "desc" },
-    selection: { checked: false, mixed: true, disabled: false, label: "Select all", busy: false, busyLabel: "" },
+    selection: { count: 1, checked: false, mixed: true, disabled: false, label: "Select all", busy: false, busyLabel: "" },
     selectedSummary: "1 selected", editingStatus: null, conflict: null, structureWarning: null, recovery: null,
-    archive: { title: "notes.zip", format: "ZIP", summary: "3 files", dirs: [], canGoUp: false },
-    actions: { enabled: { extract_all: true, extract_selection: true }, previewIcon: "eye",
-      extractAllLabel: "Extract all to…", extractSelectedLabel: "Extract selected (1)…" },
-    encodingWarning: null, filterText: "", filterPending: false,
-    filterStatus: "3 files", emptyLabel: "No files", archiveTitle: "notes.zip", archiveFormatSummary: "ZIP",
-    archiveOpen: true, openArchiveFirst: "Open an archive", emptyName: "No files", emptyStatus: "",
+    title: "notes.zip", format: "ZIP", summary: "3 entries", encodingWarning: null,
+    toolbar: { enabled: { extract_all: true, extract_selection: true }, reasons: {}, previewIcon: "eye" },
+    filterStatus: "3 files", emptyLabel: "No files",
     preview: { nested: null, busy: false, failed: false, entry: null, canPreview: true, actionIcon: "eye" },
   };
 }
@@ -156,9 +154,9 @@ test("archive row selection, archive summaries and failure feedback preserve lit
 test("both archive browsers expose one row Tab stop with selection and open controls outside the Tab sequence", async () => {
   const { render } = await server.ssrLoadModule("svelte/server");
   const view = archiveBrowserView();
-  for (const name of ["ModernArchiveBrowser", "ClassicArchiveBrowser"]) {
-    const { default: Browser } = await server.ssrLoadModule(`/src/components/${name}.svelte`);
-    const { body } = render(Browser, { props: { view, tr: englishTranslate } });
+  for (const name of ["modern", "classic"]) {
+    view.variant = name;
+    const { body } = render(Browser, { props: { view, previewActions: {}, tr: englishTranslate } });
     const renderedRows = [...body.matchAll(/<div[^>]*data-row-index="(\d+)"[^>]*>/g)];
     assert.equal(renderedRows.length, 3, name);
     assert.deepEqual(renderedRows.filter(([tag]) => /tabindex="0"/.test(tag)).map(([, index]) => Number(index)), [1], name);
@@ -170,7 +168,7 @@ test("both archive browsers expose one row Tab stop with selection and open cont
     assert.equal(locations.length, 3, name);
     assert.deepEqual(locations.map(([tag]) => tag.includes('tabindex="0"')), [false, true, false], name);
     assert.ok(locations.every(([tag]) => tag.includes('aria-label="Open containing folder: reports"')), name);
-    if (name === "ClassicArchiveBrowser") {
+    if (name === "classic") {
       assert.match(body, /aria-colcount="4"/);
       assert.equal([...body.matchAll(/role="columnheader"/g)].length, 4);
       assert.doesNotMatch(body, /12345678/);
@@ -181,11 +179,11 @@ test("both archive browsers expose one row Tab stop with selection and open cont
 test("both archive headers offer the same sortable columns and announce the active order", async () => {
   const { render } = await server.ssrLoadModule("svelte/server");
   const view = archiveBrowserView();
-  for (const name of ["ModernArchiveBrowser", "ClassicArchiveBrowser"]) {
-    const { default: Browser } = await server.ssrLoadModule(`/src/components/${name}.svelte`);
+  for (const name of ["modern", "classic"]) {
+    view.variant = name;
     for (const [key, direction, aria] of [["size", "desc", "descending"], ["modified", "asc", "ascending"], [null, "asc", null]]) {
       view.sort = { key, direction };
-      const { body } = render(Browser, { props: { view, tr: englishTranslate } });
+      const { body } = render(Browser, { props: { view, previewActions: {}, tr: englishTranslate } });
       const head = body.slice(body.indexOf('role="row"'), body.indexOf('role="rowgroup"'));
       assert.deepEqual([...head.matchAll(/class="archive-sort-button"[^>]*>\s*(Name|Size|Modified)/g)].map(match => match[1]),
         ["Name", "Size", "Modified"], name);
@@ -198,17 +196,51 @@ test("both archive headers offer the same sortable columns and announce the acti
 
 test("modern archive extraction gives the primary action the current scope", async () => {
   const { render } = await server.ssrLoadModule("svelte/server");
-  const { default: Browser } = await server.ssrLoadModule("/src/components/ModernArchiveBrowser.svelte");
   const view = archiveBrowserView();
-  for (const [mixed, checked] of [[false, false], [true, false], [false, true]]) {
-    view.selection = { ...view.selection, mixed, checked };
-    const { body } = render(Browser, { props: { view, tr: englishTranslate } });
-    const actions = body.slice(body.indexOf('class="summary-actions"'), body.indexOf('class="archive-tools"'));
+  view.variant = "modern";
+  const all = englishTranslate("gui.action.extract_all_to");
+  for (const count of [0, 1, 3]) {
+    view.selection = { ...view.selection, count, mixed: count === 1, checked: count === 3 };
+    const { body } = render(Browser, { props: { view, previewActions: {}, tr: englishTranslate } });
+    const actions = body.slice(body.indexOf('class="summary-actions"'), body.indexOf('class="modern-list"'));
     const labels = [...actions.matchAll(/<button\b([^>]+)>([\s\S]*?)<\/button>/g)]
       .map(([, attributes, contents]) => [attributes.includes("primary"), contents.replace(/<[^>]*>/g, "").trim()])
       .filter(([, label]) => label.startsWith("Extract"));
-    const all = view.actions.extractAllLabel;
-    assert.deepEqual(labels, mixed || checked ? [[true, view.actions.extractSelectedLabel], [false, all]] : [[true, all]]);
+    assert.deepEqual(labels, count ? [[true, `Extract selected (${count})…`], [false, all]] : [[true, all]]);
+  }
+});
+
+test("clearing a partial selection never selects other rows and keeps busy selections intact", () => {
+  const calls = [];
+  const app = harness(["clearArchiveSelection", "toggleAllArchiveEntries"], {
+    selectedPaths: () => new Set(["notes.txt"]), archiveSelectionControl: () => ({ mixed: true }),
+    clearSelection: () => calls.push("clear"), clearEntryPreviewState: () => calls.push("preview"),
+    selectAllArchiveEntries: () => calls.push("all"), recordValidationEvent() {},
+    tr: englishTranslate, showNotice: (label) => calls.push(label),
+  });
+  app.clearArchiveSelection();
+  assert.deepEqual(calls, ["clear", "preview", englishTranslate("gui.selection.cleared")]);
+  calls.length = 0;
+  app.toggleAllArchiveEntries();
+  assert.deepEqual(calls, ["all"]);
+  app.context.archiveSelectionControl = () => ({ checked: true, disabled: true });
+  app.clearArchiveSelection();
+  app.toggleAllArchiveEntries();
+  assert.deepEqual(calls, ["all"]);
+});
+
+test("both layouts expose the selection scope and render an empty result across all columns", async () => {
+  const { render } = await server.ssrLoadModule("svelte/server");
+  for (const variant of ["modern", "classic"]) {
+    const view = { ...archiveBrowserView(), variant };
+    const markup = () => render(Browser, { props: { view, previewActions: {}, tr: englishTranslate } }).body;
+    assert.match(markup(), /aria-label="Clear selection · 1 selected"/);
+    Object.assign(view, { rows: [], totalRows: 0 });
+    Object.assign(view.selection, { count: 0, mixed: false });
+    const body = markup();
+    assert.doesNotMatch(body, /class="selection-clear"/);
+    assert.match(body, /role="cell" aria-colspan="4">No files/);
+    assert.doesNotMatch(body, /role="cell">-</);
   }
 });
 

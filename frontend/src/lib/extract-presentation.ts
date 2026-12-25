@@ -1,13 +1,13 @@
 import type { ExtractWorkspaceSession } from "./extract-workspace.svelte";
 import type { ExtractDestinationMode } from "./extract-options-draft.svelte";
-import { dirname, formatBytes } from "./format";
+import { dirname } from "./format";
 import { tFallback as tr } from "./i18n.svelte";
-type Metric = { id: string; label: string; value: string; tone?: "default" | "warning" };
 
 /** Read-only labels shared by workspace skins and the archive browser/status bar. */
 export class ExtractPresentation {
   constructor(readonly session: ExtractWorkspaceSession, private readonly archiveFolder: () => string) {}
   extractPlanStatusLabel(): string {
+    if (this.session.plan.phase === "empty") return tr("gui.empty.no_entries");
     if (this.session.plan.phase === "ready") return tr("gui.extract.plan_ready");
     if (this.session.plan.phase === "blocked") return tr("gui.error.disk_full.title");
     if (this.session.plan.phase === "error") return tr("gui.extract.plan_unavailable");
@@ -19,66 +19,13 @@ export class ExtractPresentation {
     if (!this.session.archive) return this.session.destination;
     if (this.session.needsDestination) return tr("gui.extract.choose_before_plan");
     if (this.session.plan.phase === "blocked") return this.session.spaceFailure;
-    return tr("gui.extract.plan_checking_body");
+    return this.session.planError || tr("gui.extract.plan_checking_body");
   }
 
   extractPlanLayoutLabel(): string {
-    if (!this.session.plan.plan) return tr("gui.extract.layout_direct");
-    return this.session.plan.plan.layout === "wrap_in_folder"
+    return this.session.plan.plan?.layout === "wrap_in_folder"
       ? tr("gui.extract.layout_wrapped")
       : tr("gui.extract.layout_direct");
-  }
-
-  extractPlanMetrics() {
-    const plan = this.session.plan.plan;
-    if (!plan) return [];
-    const linkCount = plan.symlinks + plan.hardlinks;
-    const metrics: Metric[] = [
-      {
-        id: "scope",
-        label: tr("gui.extract.plan_scope"),
-        value: tr("gui.extract.plan_scope_value")
-          .replace("{entries}", plan.entries.toLocaleString())
-          .replace("{files}", plan.files.toLocaleString())
-          .replace("{folders}", plan.directories.toLocaleString())
-          .replace("{links}", linkCount.toLocaleString())
-          .replace("{other}", plan.other.toLocaleString()),
-      },
-      {
-        id: "size",
-        label: tr("gui.extract.plan_size"),
-        value: formatBytes(plan.total_bytes),
-      },
-    ];
-    if (plan.entries > 0) {
-      metrics.push(
-        {
-          id: "required-space",
-          label: tr("common.required"),
-          value: formatBytes(plan.required_free_bytes),
-        },
-        {
-          id: "available-space",
-          label: tr("common.available"),
-          value: formatBytes(plan.available_bytes),
-          tone: plan.space_ok ? "default" as const : "warning" as const,
-        },
-      );
-    }
-    metrics.push(
-      {
-        id: "layout",
-        label: tr("gui.extract.plan_layout"),
-        value: this.extractPlanLayoutLabel(),
-      },
-      {
-        id: "conflicts",
-        label: tr("gui.extract.plan_conflicts"),
-        value: plan.estimated_conflicts.toLocaleString(),
-        tone: plan.estimated_conflicts > 0 ? "warning" as const : "default" as const,
-      },
-    );
-    return metrics;
   }
 
   extractDestinationFieldLabel(): string {
@@ -107,33 +54,26 @@ export class ExtractPresentation {
   extractSelectionLabel(): string {
     if (!this.session.archive) return this.session.destination;
     return this.session.state.scope === "selection"
-      ? tr("gui.selection.count_selected").replace("{count}", this.session.state.selection.length.toLocaleString())
+      ? tr("gui.selection.count_selected", { count: this.session.state.selection.length.toLocaleString() })
       : tr("gui.selection.all_entries");
   }
 
-  extractActionLabel(variant: "modern" | "classic" = "modern"): string {
+  extractActionLabel(): string {
     if (this.session.needsDestination) return tr("gui.extract.choose_destination_title");
-    if (!this.session.archive || variant === "classic") return tr("gui.extract.start");
+    if (!this.session.archive) return tr("gui.extract.start");
     return this.session.state.scope === "selection"
       ? tr("gui.action.extract_selected")
       : tr("gui.action.extract_all");
   }
 
-  extractSafeTitle(): string {
-    return this.session.state.scope === "selection"
-      ? tr("gui.extract.safe_title")
-      : tr("gui.extract.safe_title_all");
-  }
-
   extractEncodingLabel(): string {
     if (!this.session.archive) return this.session.destination;
     if (this.session.state.presetEncodingLabel) {
-      return tr("gui.presets.encoding_override")
-        .replace("{encoding}", this.session.state.presetEncodingLabel.toUpperCase());
+      return tr("gui.presets.encoding_override", { encoding: this.session.state.presetEncodingLabel.toUpperCase() });
     }
     if (this.session.archive.encoding_override) return this.session.archive.encoding_override.toUpperCase();
     if (this.session.archive.suggested_encoding) {
-      return tr("gui.archive.encoding_suggested").replace("{encoding}", this.session.archive.suggested_encoding.toUpperCase());
+      return tr("gui.archive.encoding_suggested", { encoding: this.session.archive.suggested_encoding.toUpperCase() });
     }
     return tr("gui.archive.encoding_utf8_clean");
   }
@@ -145,21 +85,10 @@ export class ExtractPresentation {
   }
 
   extractStartBlockedReason(): string {
-    const archiveReason = this.session.archiveRequiredReason;
-    if (archiveReason) return archiveReason;
-    if (this.session.choosing) {
-      return tr("gui.extract.destination_picker_wait");
-    }
-    if (this.session.state.scope === "selection" && this.session.state.selection.length === 0) {
-      return tr("gui.precondition.select_before_extract");
-    }
+    const reason = this.session.startPrerequisite;
+    if (reason) return reason;
     if (this.session.needsDestination) return "";
     if (this.session.plan.phase === "blocked") return this.session.spaceFailure;
-    if (this.session.plan.phase === "error") return this.session.planError;
-    if (this.session.plan.phase !== "ready") {
-      return tr("gui.extract.plan_wait_before_start");
-    }
-    return "";
+    return this.session.plan.phase === "ready" ? "" : this.session.planError || this.session.planWait;
   }
-
 }

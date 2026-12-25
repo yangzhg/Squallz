@@ -11,7 +11,8 @@ import { archivePresetDisplayName } from "./archive-presets.svelte";
 import type { CreateDraftIssue } from "./create-options-draft.svelte";
 import { commonCreateSourceParent, type CreatePreflightStage } from "./create-preflight.svelte";
 import type { CreateSourceKind } from "./create-sources";
-import type { CreateWorkspaceSurface, CreateWorkspaceVariant } from "../components/CreateWorkspace.svelte";
+import type { CreateContentPolicy } from "./ipc";
+import type { CreateWorkspaceVariant } from "../components/CreateWorkspace.svelte";
 import type { CreateSession } from "./create-session.svelte";
 type CreatePreflightStepState = "pending" | "active" | "ready" | "blocked" | "cancelled";
 const presetSqzInnerFormats = ["sqz", "zip", "tar", "7z", "zstd"] as const;
@@ -116,10 +117,9 @@ export class CreatePresentation {
         ? this.session.joinFolder(folder, name)
         : tr("gui.create.output.preview_default_missing");
     }
-    const droppedParent = commonCreateSourceParent(this.session.inputs, this.session.port.platform());
-    return droppedParent
-      ? this.session.joinFolder(droppedParent, name)
-      : tr("gui.create.output.preview_source_parent", { name });
+    if (!this.session.sources.length) return tr("gui.create.output.preview_source_parent", { name });
+    const parent = commonCreateSourceParent(this.session.inputs, this.session.port.platform());
+    return parent ? this.session.joinFolder(parent, name) : tr("gui.create.output.preview_mixed_folders", { name });
   };
 
   formatDisabledReason = (formatId: CreateFormatId): string => {
@@ -179,19 +179,6 @@ export class CreatePresentation {
     return tr("gui.create.sources.kind_item");
   };
 
-  sourceCountLabel = (): string => {
-    return tr("gui.create.sources.count")
-      .replace("{count}", this.session.sources.length.toLocaleString());
-  };
-
-  sourceSelectionLabel = (): string => {
-    const count = this.session.selectedCount();
-    return count === 0
-      ? tr("gui.create.sources.none_selected")
-      : tr("gui.create.sources.selected_count")
-        .replace("{count}", count.toLocaleString());
-  };
-
   sourcesLockedReason = (): string => {
     if (this.session.preflight.state.picker) {
       return tr("gui.create.sources.picker_open");
@@ -203,12 +190,6 @@ export class CreatePresentation {
       return tr("gui.create.sources.locked_review");
     }
     return "";
-  };
-
-  startDisabled = (): boolean => {
-    return this.session.sources.length === 0
-      || this.session.preflight.sourcesLocked()
-      || this.session.configurationPending;
   };
 
   startLabel = (readyLabel: string): string => {
@@ -442,7 +423,7 @@ export class CreatePresentation {
     return tr("gui.create.setup.no_password");
   };
 
-  setupSummaryItems = () => {
+  setupSummaryItems = (preview: string) => {
     const outputValue = this.session.options.state.sfxEnabled
       ? this.sfxOutputLabel()
       : this.session.formatData.label;
@@ -450,23 +431,20 @@ export class CreatePresentation {
     return [
       {
         id: "preset",
-        icon: "sparkles",
         label: tr("gui.create.setup.preset"),
         value: this.setupPresetLabel(),
         detail: createArchivePresetSummary(this.session.options.snapshotPreset()),
       },
       {
         id: "artifact",
-        icon: "archive",
         label: tr("gui.create.setup.artifact"),
         value: outputValue,
         detail: outputDetail,
       },
       {
         id: "destination",
-        icon: "folder-open",
         label: tr("gui.create.setup.destination"),
-        value: this.outputPreview(),
+        value: preview,
         detail: tr(
           "gui.create.setup.afterwards_with_integrity",
         )
@@ -476,7 +454,6 @@ export class CreatePresentation {
       },
       {
         id: "protection",
-        icon: "lock",
         label: tr("gui.create.setup.protection"),
         value: this.protectionSummaryLabel(),
         detail: tr("gui.create.setup.volume_and_content")
@@ -547,11 +524,18 @@ export class CreatePresentation {
     ];
   };
 
-  surface = (variant: CreateWorkspaceVariant): CreateWorkspaceSurface => {
+  surface = (variant: CreateWorkspaceVariant) => {
     const preflight = this.session.preflight.state;
     const preflightBusy = this.session.preflight.busy();
     const lockedReason = this.optionsLockedReason();
-    const sqzPayloadLabel = tr("gui.presets.sqz_inner_format");
+    const outputPreview = this.outputPreview();
+    const state = this.session.options.state;
+    function choice(id: string, label: string, selected: string, onSelect: () => void, reason = lockedReason, hint = "") {
+      return {
+        id, label, onSelect, selected: selected === id, disabled: Boolean(reason),
+        title: reason || hint, ariaLabel: labelWithDisabledReason(label, reason),
+      };
+    }
     const review = preflight.pending && preflight.plan
       ? {
           variant,
@@ -574,50 +558,28 @@ export class CreatePresentation {
       onReady: () => {
         if (this.session.port.primaryFocusPending()) this.session.port.focusPrimary();
       },
-      profiles: createProfileIds.map((profileId) => ({
-        id: profileId,
-        label: this.profileLabel(profileId),
-        selected: this.session.options.state.profile === profileId,
-        disabled: preflightBusy,
-        title: lockedReason,
-        ariaLabel: labelWithDisabledReason(this.profileLabel(profileId), lockedReason),
-        onSelect: () => this.session.chooseProfile(profileId),
-      })),
-      formats: createFormatIds.map((formatId) => {
-        const disabledReason = this.formatDisabledReason(formatId);
-        return {
-          id: formatId,
-          label: createFormats[formatId].label,
-          selected: this.session.options.state.format === formatId,
-          disabled: Boolean(disabledReason),
-          title: disabledReason || this.formatNoteFor(formatId),
-          ariaLabel: labelWithDisabledReason(createFormats[formatId].label, disabledReason),
-          onSelect: () => this.session.chooseFormat(formatId),
-        };
-      }),
+      profiles: createProfileIds.map((id) =>
+        choice(id, this.profileLabel(id), state.profile, () => this.session.chooseProfile(id))),
+      formats: createFormatIds.map((id) =>
+        choice(id, createFormats[id].label, state.format, () => this.session.chooseFormat(id),
+          this.formatDisabledReason(id), this.formatNoteFor(id))),
       formatNote: this.formatNoteFor(),
-      sqzPayload: this.session.options.state.format === "sqz"
+      sqzPayload: state.format === "sqz"
         ? {
-            label: sqzPayloadLabel,
-            options: presetSqzInnerFormats.map((innerFormat) => ({
-              id: innerFormat,
-              label: presetSqzInnerFormatLabel(innerFormat),
-              selected: this.session.options.state.sqzInnerFormat === innerFormat,
-              disabled: preflightBusy,
-              title: lockedReason,
-              ariaLabel: labelWithDisabledReason(presetSqzInnerFormatLabel(innerFormat), lockedReason),
-              onSelect: () => this.session.edit({ kind: "sqzInnerFormat", value: innerFormat }),
-            })),
+            label: tr("gui.presets.sqz_inner_format"),
+            options: presetSqzInnerFormats.map((id) =>
+              choice(id, presetSqzInnerFormatLabel(id), state.sqzInnerFormat,
+                () => this.session.edit({ kind: "sqzInnerFormat", value: id }))),
           }
         : null,
       compression: {
         level: this.session.options.compressionLevel,
-        detail: this.profileDetail(this.session.options.state.profile),
+        detail: this.profileDetail(state.profile),
         method: this.methodLabel(),
-        custom: this.session.options.state.profile === "custom"
+        custom: state.profile === "custom"
           ? {
-              value: this.session.options.state.customLevel,
-              error: this.session.options.state.customLevelInvalid ? this.issue("custom_level_invalid") : "",
+              value: state.invalidLevelInput ?? state.customLevel,
+              error: this.session.options.levelIssue ? this.issue(this.session.options.levelIssue) : "",
               disabled: preflightBusy,
               title: lockedReason,
               rangeAriaLabel: labelWithDisabledReason(
@@ -632,52 +594,28 @@ export class CreatePresentation {
                   : tr("gui.create.custom_compression_level_number"),
                 lockedReason,
               ),
-              onInput: (event) => this.session.updateLevelFromInput(event),
-              onChange: (event) => this.session.updateLevelFromInput(event, true),
             }
           : null,
       },
       setupSummary: {
         variant,
         ariaLabel: tr("gui.create.setup.aria"),
-        eyebrow: tr("gui.create.setup.eyebrow"),
         heading: tr("gui.create.setup.heading"),
-        items: this.setupSummaryItems(),
+        items: this.setupSummaryItems(outputPreview),
       },
-      preset: { instanceId: `${variant}-create`, variant, compact: false, kind: "create", session: this.session.port.presets() },
-      output: {
-        instanceId: `${variant}-create-output`,
-        variant,
-        destination: this.session.options.state.destinationBase,
-        completion: this.session.options.state.completion,
-        postSuccess: this.session.options.state.postSuccess,
-        testAfterCreate: this.session.options.effectiveTestAfterCreate,
-        testAfterCreateRequired: this.session.options.state.postSuccess === "trash_source",
-        outputPreview: this.outputPreview(),
-        defaultFolder: this.session.port.read().defaultDirectory ?? "",
-        fileManager: this.session.port.fileManager(),
-        trashName: this.session.port.trashName(),
-        disabled: preflightBusy,
-        disabledReason: lockedReason,
-        openDisabledReason: this.openCompletionDisabledReason(),
-        trashDisabledReason: this.trashSourceDisabledReason(),
-        tr,
-        onDestinationChange: (value) => this.session.edit({ kind: "destinationBase", value }),
-        onCompletionChange: (value) => this.session.edit({ kind: "completion", value }),
-        onPostSuccessChange: (value) => this.session.edit({ kind: "postSuccess", value }),
-        onTestAfterCreateChange: (value) => this.session.edit({ kind: "testAfterCreate", value }),
-      },
+      preset: { instanceId: `${variant}-create`, variant, kind: "create" as const, session: this.session.port.presets() },
+      outputPreview,
       content: {
         variant,
         classicSectionId: variant === "classic" ? "classic-create-content" : undefined,
-        value: this.session.options.state.contentPolicy,
-        rulesText: this.session.options.state.excludeText,
+        value: state.contentPolicy,
+        rulesText: state.excludeText,
         rules: this.session.options.excludeRules,
         disabled: preflightBusy,
         disabledReason: lockedReason,
         tr,
-        onChange: (value) => this.session.edit({ kind: "contentPolicy", value }),
-        onRulesInput: (value) => this.session.edit({ kind: "excludeText", value }),
+        onChange: (value: CreateContentPolicy) => this.session.edit({ kind: "contentPolicy", value }),
+        onRulesInput: (value: string) => this.session.edit({ kind: "excludeText", value }),
       },
       recovery: {
         capability: this.formatRecovery(),
@@ -688,7 +626,7 @@ export class CreatePresentation {
       sfx: {
         variant,
         classicSectionId: variant === "classic" ? "classic-create-security" : undefined,
-        enabled: this.session.options.state.sfxEnabled,
+        enabled: state.sfxEnabled,
         available: this.session.capability.available,
         targetLabel: this.sfxTargetLabel(),
         outputLabel: this.sfxOutputLabel(),
@@ -701,15 +639,15 @@ export class CreatePresentation {
           : ""),
         loading: !this.session.capabilityReady,
         tr,
-        onEnabledChange: (value) => this.session.edit({ kind: "sfxEnabled", value }),
+        onEnabledChange: (value: boolean) => this.session.edit({ kind: "sfxEnabled", value }),
       },
       protection: {
         variant,
         classicSplitSectionId: variant === "classic" ? "classic-create-volumes" : undefined,
-        ...outputProtectionControls(this.session.options.state, (edit) => this.session.edit(edit), tr,
+        ...outputProtectionControls(state, (edit) => this.session.edit(edit), tr,
           this.session.options.passwordIssue ? this.issue(this.session.options.passwordIssue) : "",
           this.session.options.splitIssue ? this.issue(this.session.options.splitIssue) : ""),
-        splitDisabled: this.session.options.state.sfxEnabled,
+        splitDisabled: state.sfxEnabled,
         nativeSplitKind: this.session.options.nativeSplitKind,
         splitCapability: this.splitCapability(),
         splitSummary: this.volumePreview(),
@@ -734,57 +672,15 @@ export class CreatePresentation {
         onAction: () => void this.session.preflight.cancelDestination(),
       },
       review,
-      classic: {
-        archiveName: this.archivePreviewName(),
-        activeSection: this.session.section,
-        sections: [
-          {
-            id: "general",
-            label: tr("gui.settings.section.general"),
-            targetId: "classic-create-general",
-            onSelect: () => void this.session.showSection("general", "classic-create-general"),
-          },
-          {
-            id: "compression",
-            label: tr("gui.create.section_compression"),
-            targetId: "classic-create-compression",
-            onSelect: () => void this.session.showSection("compression", "classic-create-compression"),
-          },
-          {
-            id: "content",
-            label: tr("gui.create.section_content"),
-            targetId: "classic-create-content",
-            onSelect: () => void this.session.showSection("content", "classic-create-content"),
-          },
-          {
-            id: "security",
-            label: tr("gui.settings.section.security"),
-            targetId: "classic-create-security",
-            onSelect: () => void this.session.showSection("security", "classic-create-security"),
-          },
-          {
-            id: "volumes",
-            label: tr("gui.create.section_volumes"),
-            targetId: "classic-create-volumes",
-            onSelect: () => void this.session.showSection("volumes", "classic-create-volumes"),
-          },
-          {
-            id: "recovery",
-            label: tr("gui.recovery.title"),
-            targetId: "classic-create-recovery",
-            onSelect: () => void this.session.showSection("recovery", "classic-create-recovery"),
-          },
-          {
-            id: "preflight",
-            label: tr("gui.create.input_preflight"),
-            targetId: "classic-create-preflight",
-            onSelect: () => void this.session.showSection("preflight", "classic-create-preflight"),
-          },
-        ],
-        recoveryCapability: this.formatRecovery(),
-        updateMode: tr("gui.create.add_and_replace_files"),
-        featuredFormats: this.session.port.featuredFormats(),
-      },
+      sections: variant === "classic" ? [
+        { id: "general", label: tr("gui.settings.section.general") },
+        { id: "compression", label: tr("gui.create.section_compression") },
+        { id: "content", label: tr("gui.create.section_content") },
+        { id: "security", label: tr("gui.settings.section.security") },
+        { id: "volumes", label: tr("gui.create.section_volumes") },
+        { id: "recovery", label: tr("gui.recovery.title") },
+        { id: "preflight", label: tr("gui.create.input_preflight") },
+      ] as const : [],
     };
   };
 

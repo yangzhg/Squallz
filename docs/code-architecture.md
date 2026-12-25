@@ -13,8 +13,8 @@ Squallz has two desktop layouts and a CLI. Archive operations belong to the shar
 | Output preparation, review, submission and cancellation lifecycle | `archive-output-workflow.svelte.ts` | Create preflight and conversion session |
 | Workspace, system-temp and output disk budgets | `archive-disk-preflight.ts` | Create and conversion preflight |
 | Output conflict validation, confirmation and renewed authorization | `archive-output-authorization.ts` | Create, conversion and recovery export |
-| Archive entry presentation and virtual row window | `archive-browser.ts` | Both archive browsers |
-| Visible rows, selection and browse commands | `archiveBrowserSurface()` in `App.svelte` | Both archive browsers |
+| Archive entry presentation and virtual row window | `archive-browser.ts` | `ArchiveBrowser.svelte` |
+| Visible rows, selection and browse commands | `archiveBrowserSurface()` in `App.svelte` | Shared file table, Classic sidebar and Modern toolbar |
 | Prepared-entry state and lifecycle | `preview-session.svelte.ts` | Browser actions and inspector |
 | Preview content and actions | `ArchiveEntryPreview.svelte` | Classic sidebar and Modern inspector |
 | Translation lookup, fallback and interpolation | `i18n.svelte.ts` and `locales/*.json` | All frontend features |

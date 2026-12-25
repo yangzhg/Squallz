@@ -20,20 +20,17 @@
   import type { ArchiveEditingState } from "./components/ArchiveEditingStatus.svelte";
   import AppIcon from "./components/AppIcon.svelte";
   import WorkspaceNavigation from "./components/WorkspaceNavigation.svelte";
-  import ClassicArchiveBrowserHost from "./components/ClassicArchiveBrowserHost.svelte";
+  import ArchiveBrowserHost, { type ArchiveBrowserSurface } from "./components/ArchiveBrowserHost.svelte";
   import {
     archiveRowWindow, displayArchiveEntry,
-    type ArchiveBrowserActions, type ArchiveBrowserView, type ArchivePreviewActions,
+    type ArchivePreviewActions,
     type ArchivePreviewView, type BrowserEntry, type DisplayEntry,
   } from "./lib/archive-browser";
-  import type { ClassicArchiveBrowserSurfaceProps } from "./components/ClassicArchiveBrowserHost.svelte";
   import ArchiveOperationWorkspaceHost from "./components/ArchiveOperationWorkspaceHost.svelte";
   import type {
     ExtractWorkspaceBridge,
   } from "./components/ArchiveOperationWorkspaceHost.svelte";
   import Icon from "./components/Icon.svelte";
-  import ModernArchiveBrowserHost from "./components/ModernArchiveBrowserHost.svelte";
-  import type { ModernArchiveBrowserSurfaceProps } from "./components/ModernArchiveBrowserHost.svelte";
   import ModernInspectorHost from "./components/ModernInspectorHost.svelte";
   import type { ModernInspectorSurfaceProps } from "./components/ModernInspectorHost.svelte";
   import RecoveryWorkspaceHost from "./components/RecoveryWorkspaceHost.svelte";
@@ -634,7 +631,6 @@
     }),
     scrollSection: (target) => void tick().then(() => document.getElementById(target)?.scrollIntoView({ block: "start", inline: "nearest" })),
     openRecovery: openRecoveryConfiguration, fileManager: fileManagerLabel, trashName: trashNameLabel,
-    featuredFormats: featuredFormatCards,
     forwardEvent: (event) => convertRouteHandle?.applyPreflightEvent(event) ?? false,
   }, createFormatParam, {
     scanned: runtimePreviews.preflightScanned, current: runtimePreviews.preflightCurrent,
@@ -718,7 +714,7 @@
   let activePopover = $state<"quickActions" | null>(null);
   let archiveSearchInput = $state<HTMLInputElement | null>(null);
   let retryingArchiveId = $state<number | null>(null);
-  let classicArchiveAddress = $state<HTMLDivElement | null>(null);
+  let archiveAddress = $state<HTMLDivElement | null>(null);
   let quickActionButton = $state<HTMLButtonElement | null>(null);
   let quickActionPopover = $state<HTMLDivElement | null>(null);
   let entryContext = $state<EntryContext | null>(null);
@@ -823,11 +819,11 @@
   });
 
   $effect(() => {
-    const address = classicArchiveAddress;
+    const address = archiveAddress;
     archiveDirs.join("\u0000");
     if (!address) return;
     void tick().then(() => {
-      if (classicArchiveAddress !== address) return;
+      if (archiveAddress !== address) return;
       address.scrollLeft = address.scrollWidth;
     });
   });
@@ -2146,16 +2142,6 @@
       }));
   }
 
-  function featuredFormatCards(): FormatCapabilityCard[] {
-    const cards = formatCapabilityCards();
-    const byId = new Map(cards.map((card) => [card.id, card]));
-    const featured = featuredFormatIds
-      .map((id) => byId.get(id))
-      .filter((card): card is FormatCapabilityCard => Boolean(card));
-    const rest = cards.filter((card) => !featuredFormatIds.includes(card.id));
-    return [...featured, ...rest].slice(0, 8);
-  }
-
   function applyExtractPreset(preset: Extract<NamedArchivePreset, { kind: "extract" }> | null, announce: boolean): boolean {
     extraction.applyPreset(preset?.options ?? null);
     if (preset) {
@@ -2229,12 +2215,20 @@
     };
   }
 
-  function archiveBrowserSurface(rowHeight: number): ArchiveBrowserActions & ArchivePreviewActions & { view: ArchiveBrowserView } {
-    const recovery = archiveBrowseRecoveryState();
-    const window = browseVirtualWindow(rowHeight);
+  function archiveBrowserSurface(variant: "classic" | "modern"): ArchiveBrowserSurface {
+    const window = browseVirtualWindow(variant === "classic" ? CLASSIC_ROW_HEIGHT : MODERN_ROW_HEIGHT);
     const rows = browseEntries(window);
+    const recovery = archiveBrowseRecoveryState();
+    const loadingRows = !archiveBrowseError() && rows.some((entry) => entry === null);
     return {
       view: {
+        ...(variant === "classic" ? { variant, preview: archivePreviewView() } : { variant, toolbar: archiveToolbar() }),
+        title: archiveTitle(),
+        format: archiveFormat(),
+        summary: archiveEntryCountLabel(currentArchive?.entry_count ?? 0),
+        encodingWarning: hasEncodingWarning() ? archiveWarningText() : null,
+        filterStatus: recovery ? "" : loadingRows && !filterPending() ? tr("gui.list.loading_rows") : archiveFilterStatus(),
+        emptyLabel: noEntriesLabel(),
         sort: archiveSort(),
         selection: archiveSelectionControl(),
         selectedSummary: selectedSummary(),
@@ -2245,7 +2239,7 @@
         totalRows: currentArchive ? totalRows() : 0,
         rows,
         startIndex: window.start,
-        rowsPending: !archiveBrowseError() && (filterPending() || rows.some((entry) => entry === null)),
+        rowsPending: filterPending() || loadingRows,
         paddingTop: window.top,
         paddingBottom: window.bottom,
       },
@@ -2262,106 +2256,45 @@
       onOpenRecovery: openCurrentArchiveRecoveryConfiguration,
       onRetryBrowse: () => void retryArchiveContents(),
       onRetryFormats: () => void retryArchiveFormats(),
-      ...archivePreviewActions(),
       onCancelMoveConflict: () => archiveEdit.cancelReview(),
       onSubmitMoveReadyOnly: () => void archiveEdit.submitReviewedMove("ready-only"),
       onSubmitMoveKeepBoth: () => void archiveEdit.submitReviewedMove("keep-both"),
       mountBrowseViewport,
-      onSelectEntry: (entry, event) => selectEntry(entry, event),
-      onActivateEntry: (entry) => void activateEntry(entry),
-      onOpenResultFolder: (entry) => void openSearchResultFolder(entry),
-      onEntryKeydown: (event, entry) => onEntryKeydown(event, entry),
-      onOpenEntryContext: (event, entry) => openEntryContext(event, entry),
-      onToggleEntrySelection: (entry, event) => toggleEntrySelection(entry, event),
+      onSelectEntry: selectEntry,
+      onActivateEntry: activateEntry,
+      onOpenResultFolder: openSearchResultFolder,
+      onEntryKeydown,
+      onOpenEntryContext: openEntryContext,
+      onToggleEntrySelection: toggleEntrySelection,
       onToggleAllEntries: toggleAllArchiveEntries,
-      onPreviewEntry: (entry) => previewDisplayEntry(entry),
-    };
-  }
-
-  function classicArchiveBrowserSurface(): ClassicArchiveBrowserSurfaceProps {
-    const surface = archiveBrowserSurface(CLASSIC_ROW_HEIGHT);
-    return {
-      ...surface,
-      view: {
-        ...surface.view,
-        archiveTitle: archiveTitle(),
-        archiveFormatSummary: currentArchive
-          ? `${archiveFormat()} · ${archiveEntryCountLabel(currentArchive.entry_count)}`
-          : openArchiveFirstLabel(),
-        archiveOpen: Boolean(currentArchive),
-        openArchiveFirst: openArchiveFirstLabel(),
-        preview: archivePreviewView(),
-        emptyName: currentArchive ? noEntriesLabel() : openArchiveFirstLabel(),
-        emptyStatus: surface.view.recovery ? "" : currentArchive ? archiveFilterStatus() : noEntriesLabel(),
-      },
-    };
-  }
-
-  function modernArchiveBrowserSurface(): ModernArchiveBrowserSurfaceProps {
-    const surface = archiveBrowserSurface(MODERN_ROW_HEIGHT);
-    const archive = currentArchive;
-    if (!archive) {
-      throw new Error("Modern archive browser requires an open archive");
-    }
-    const mutationDisabledReason = archiveMutationDisabledReason();
-    const previewLabel = previewActionLabel();
-    const previewDisabledReason = previewSelectedDisabledReason();
-    return {
-      ...surface,
-      view: {
-        ...surface.view,
-        archive: {
-          title: archiveTitle(),
-          format: archiveFormat(),
-          summary: archiveSummary(),
-          dirs: archiveDirs,
-          canGoUp: appActionEnabled("go_up"),
-        },
-        actions: {
-          mutationDisabledReason,
-          testDisabledReason: testArchiveDisabledReason(),
-          renameDisabledReason: renameSelectedDisabledReason(),
-          deleteDisabledReason: deleteSelectedDisabledReason(),
-          moveDisabledReason: moveSelectedDisabledReason(),
-          copyOutDisabledReason: copyOutSelectedDisabledReason(),
-          enabled: availableAppActions,
-          previewBusy: previewBusy(),
-          previewDisabledReason,
-          previewLabel,
-          previewIcon: previewActionIcon(),
-          extractDestinationHint: archiveSelectionBusyReason() || extractView.extractDestinationHint(),
-          extractAllLabel: tr("gui.action.extract_all_to"),
-          extractSelectedLabel: selectedPaths().size
-            ? tr("gui.action.extract_selected_count").replace("{count}", selectedPaths().size.toLocaleString())
-            : tr("gui.action.extract_selected_to"),
-          nestedPreview: Boolean(nestedPreview),
-        },
-        encodingWarning: hasEncodingWarning() ? archiveWarningText() : null,
-        filterText: filterText(),
-        filterPending: filterPending(),
-        filterStatus: surface.view.recovery ? "" : archiveFilterStatus(),
-        emptyLabel: noEntriesLabel(),
-      },
-      onOpenBreadcrumb: (index) => void openArchiveBreadcrumb(index),
-      onGoUp: () => void runAppAction("go_up"),
-      onExtractAll: () => void runAppAction("extract_all"),
-      onExtractSelection: () => void runAppAction("extract_selection"),
-      onTestArchive: () => void runAppAction("test_archive"),
-      onAddFiles: () => void runAppAction("add_files"),
-      onConvert: () => void runAppAction("convert_archive"),
-      onOpenInfo: () => void runAppAction("archive_info"),
-      onRenameSelection: () => void runAppAction("rename_entry"),
-      onDeleteSelection: () => void runAppAction("delete_entries"),
-      onMoveSelection: () => void runAppAction("move_entries"),
-      onCopyOutSelection: () => void runAppAction("copy_entries"),
-      onCreateFolder: () => void runAppAction("new_folder"),
+      onPreviewEntry: previewDisplayEntry,
+      previewActions: archivePreviewActions(),
+      onAction: (action) => void runAppAction(action),
       onRepairEncoding: () => void repairFilenameEncoding("gbk"),
-      onSearchInputMount: (input) => {
-        archiveSearchInput = input;
+      onClearSelection: clearArchiveSelection,
+    };
+  }
+
+  function archiveToolbar() {
+    const mutation = archiveMutationDisabledReason();
+    const destination = archiveSelectionBusyReason() || extractView.extractDestinationHint();
+    return {
+      enabled: availableAppActions,
+      reasons: {
+        add_files: mutation,
+        new_folder: mutation,
+        test_archive: testArchiveDisabledReason(),
+        rename_entry: renameSelectedDisabledReason(),
+        delete_entries: deleteSelectedDisabledReason(),
+        move_entries: moveSelectedDisabledReason(),
+        copy_entries: copyOutSelectedDisabledReason(),
+        preview_entry: previewSelectedDisabledReason(),
+        extract_all: destination,
+        extract_selection: destination,
       },
-      onSearchInput: updateArchiveFilter,
-      onSearchKeydown: onArchiveFilterKeydown,
-      onClearSearch: clearArchiveFilter,
+      previewLabel: previewActionLabel(),
+      previewIcon: previewActionIcon(),
+      nestedPreview: Boolean(nestedPreview),
     };
   }
 
@@ -3349,25 +3282,6 @@
     return currentArchive?.format.toUpperCase() ?? tr("gui.archive.generic");
   }
 
-  function archiveSummary(): string {
-    if (!currentArchive) {
-      return tr(
-        "gui.empty.no_archive_summary",
-      );
-    }
-    const diagnostics = currentArchive.garbled_count
-      ? tr("gui.archive.names_review")
-          .replace("{count}", currentArchive.garbled_count.toLocaleString())
-      : currentArchive.non_utf8_name_count
-        ? tr("gui.archive.non_utf8_names")
-            .replace("{count}", currentArchive.non_utf8_name_count.toLocaleString())
-        : tr("gui.archive.names_clean");
-    return tr("gui.archive.summary")
-      .replace("{count}", currentArchive.entry_count.toLocaleString())
-      .replace("{format}", archiveFormat())
-      .replace("{diagnostics}", diagnostics);
-  }
-
   function showArchiveReturnBar(value: Screen = screen): boolean {
     return currentArchive !== null && archiveReturnScreens.includes(value);
   }
@@ -3506,6 +3420,7 @@
       ? tr("gui.selection.clear")
       : tr("gui.selection.select_all");
     return {
+      count: selected.size,
       checked,
       mixed,
       disabled: total === 0 || filterPending() || Boolean(busyLabel),
@@ -3610,19 +3525,19 @@
     });
   }
 
+  function clearArchiveSelection() {
+    if (archiveSelectionControl().disabled || !selectedPaths().size) return;
+    clearSelection();
+    clearEntryPreviewState();
+    recordValidationEvent("frontend.entry.selection_clear", { selected_count: 0 });
+    showNotice(tr("gui.selection.cleared"));
+  }
+
   function toggleAllArchiveEntries() {
     const control = archiveSelectionControl();
     if (control.disabled) return;
-    if (control.checked) {
-      clearSelection();
-      clearEntryPreviewState();
-      recordValidationEvent("frontend.entry.selection_clear", {
-        selected_count: 0,
-      });
-      showNotice(tr("gui.selection.cleared"));
-      return;
-    }
-    void selectAllArchiveEntries();
+    if (control.checked) clearArchiveSelection();
+    else void selectAllArchiveEntries();
   }
 
   async function selectEntry(entry: DisplayEntry, event?: MouseEvent | KeyboardEvent) {
@@ -3840,9 +3755,10 @@
     if (!currentArchive || count === 0) {
       return tr("gui.selection.none");
     }
-    return tr("gui.selection.selected_size")
-      .replace("{count}", count.toLocaleString())
-      .replace("{size}", formatBytes(selectedSize()));
+    const bytes = selectedSize();
+    return bytes === null
+      ? tr("gui.selection.count_selected", { count: count.toLocaleString() })
+      : tr("gui.selection.selected_size", { count: count.toLocaleString(), size: formatBytes(bytes) });
   }
 
   function archiveEntryCountLabel(count: number): string {
@@ -6837,6 +6753,49 @@
   }
 </script>
 
+{#snippet archivePath(classic: boolean)}
+  {@const root = classic ? archiveTitle() : tr("gui.nav.root_short")}
+  {#if classic || archiveDirs.length}
+    <div class={classic ? "classic-path-navigation" : "archive-path-actions"} aria-label={tr("gui.nav.archive_navigation")}>
+      <button class="path-button" disabled={!appActionEnabled("go_up")} aria-label={tr("gui.nav.up")}
+        title={tr("gui.nav.up")} onclick={() => void runAppAction("go_up")}>
+        <Icon name="chevron-up" size={14} /><span>{tr("gui.nav.up_short")}</span>
+      </button>
+    </div>
+  {/if}
+  <div class={classic ? "address" : "archive-breadcrumbs"} bind:this={archiveAddress} aria-label={tr("gui.nav.archive_breadcrumbs")}>
+    {#if archiveDirs.length || filterText().trim()}
+      <button type="button" title={tr("gui.nav.root")} onclick={() => void openArchiveBreadcrumb(-1)}>{root}</button>
+    {:else}
+      <strong aria-current="location">{root}</strong>
+    {/if}
+    {#each archiveDirs as dir, index}
+      <i>/</i>
+      {#if index === archiveDirs.length - 1 && !filterText().trim()}
+        <strong aria-current="location">{dir}</strong>
+      {:else}
+        <button type="button" title={dir} onclick={() => void openArchiveBreadcrumb(index)}>{dir}</button>
+      {/if}
+    {/each}
+  </div>
+{/snippet}
+
+{#snippet archiveSearch(classic: boolean)}
+  <div class={classic ? "classic-search" : "archive-filter-field"} class:searching={Boolean(filterText().trim())}
+    role="search" title={archiveFilterStatus()}>
+    <Icon name="search" size={15} />
+    <input bind:this={archiveSearchInput} value={filterText()}
+      aria-label={tr("gui.list.search_aria")} aria-busy={filterPending()} aria-keyshortcuts="ArrowDown Escape"
+      title={tr("gui.list.search_shortcut")} placeholder={tr("gui.list.search_placeholder")}
+      oninput={(event) => updateArchiveFilter(event.currentTarget.value)} onkeydown={onArchiveFilterKeydown} />
+    {#if filterText()}
+      <button type="button" aria-label={tr("gui.list.search_clear")} title={tr("gui.list.search_clear")} onclick={clearArchiveFilter}>
+        <Icon name="x-circle" size={14} />
+      </button>
+    {/if}
+  </div>
+{/snippet}
+
 {#snippet recentArchives(compact: boolean)}
   <RecentWorkspace
     {compact}
@@ -7345,22 +7304,20 @@
               failureBody={tr("gui.settings.workspace_load_failed_body")}
               retryLabel={tr("gui.settings.workspace_retry")}
             />
-	          {:else}
-	            <div class="archive-workspace" class:no-archive={!currentArchive}>
-	              {#if currentArchive}
-	                <ModernArchiveBrowserHost
-	                  surface={modernArchiveBrowserSurface()}
-	                  loadingTitle={tr("gui.archive.browser_loading")}
-	                  loadingBody={tr("gui.archive.browser_loading_body")}
-	                  failureTitle={tr("gui.archive.browser_load_failed")}
-	                  failureBody={tr("gui.archive.browser_load_failed_body")}
-	                  retryLabel={tr("gui.archive.browser_retry")}
-	                />
-		            {:else}
-	              {@render archiveHome("modern")}
-		            {/if}
-	            </div>
-	          {/if}
+          {:else}
+            <div class="archive-workspace" class:no-archive={!currentArchive}>
+              {#if currentArchive}
+                <ArchiveBrowserHost surface={archiveBrowserSurface("modern")}>
+                  {#snippet navigation()}
+                    <div class="archive-pathline">{@render archivePath(false)}</div>
+                    {@render archiveSearch(false)}
+                  {/snippet}
+                </ArchiveBrowserHost>
+              {:else}
+                {@render archiveHome("modern")}
+              {/if}
+            </div>
+          {/if}
         </section>
 
         {#if showArchiveInspector()}
@@ -7434,52 +7391,30 @@
       </header>
 
       <div class="classic-commandbar" aria-label={tr("gui.aria.archive_commands")}>
-          {#each classicCommands as command}
-            <button
-              class={`cmd-${command[2]}`}
-              disabled={classicCommandDisabled(command[1])}
-              title={classicCommandTitle(command[1])}
-              aria-label={classicCommandAriaLabel(command[1])}
-              onclick={() => handleClassicCommand(command[1])}
-            >
-              <span><Icon name={command[1] === "View" ? previewActionIcon() : command[0]} size={23} /></span>
-              <strong>{classicCommandDisplayLabel(command[1])}</strong>
-            </button>
-          {/each}
-        </div>
-
-        {#if !classicArchiveStartVisible()}
-          <div
-            class="classic-pathrow"
-            class:empty-address={!currentArchive}
+        {#each classicCommands as command}
+          <button
+            class={`cmd-${command[2]}`}
+            disabled={classicCommandDisabled(command[1])}
+            title={classicCommandTitle(command[1])}
+            aria-label={classicCommandAriaLabel(command[1])}
+            onclick={() => handleClassicCommand(command[1])}
           >
-          {#if currentArchive}
-            <div class="classic-path-navigation" aria-label={tr("gui.nav.archive_navigation")}>
-              <button
-                class="path-button"
-                disabled={!appActionEnabled("go_up")}
-                aria-label={tr("gui.nav.up")}
-                title={tr("gui.nav.up")}
-                onclick={() => void runAppAction("go_up")}
-              ><Icon name="chevron-up" size={14} /><span>{tr("gui.nav.up_short")}</span></button>
-              <button
-                class="path-button"
-                disabled={!canGoUpArchive()}
-                aria-label={tr("gui.nav.root")}
-                title={tr("gui.nav.root")}
-                onclick={() => void openArchiveBreadcrumb(-1)}
-              ><Icon name="archive" size={14} /><span>{tr("gui.nav.root_short")}</span></button>
-            </div>
-            <div class="address" bind:this={classicArchiveAddress}>
-              <button type="button" title={archiveTitle()} onclick={() => void openArchiveBreadcrumb(-1)}>{archiveTitle()}</button>
-              {#each archiveDirs as dir, index}
-                <i>/</i><button type="button" title={dir} onclick={() => void openArchiveBreadcrumb(index)}>{dir}</button>
-              {/each}
-            </div>
+            <span><Icon name={command[1] === "View" ? previewActionIcon() : command[0]} size={23} /></span>
+            <strong>{classicCommandDisplayLabel(command[1])}</strong>
+          </button>
+        {/each}
+      </div>
+
+      {#if !classicArchiveStartVisible()}
+        {@const browsing = screen === "browse" && currentArchive}
+        <div class="classic-pathrow" class:empty-address={!browsing}>
+          {#if browsing}
+            {@render archivePath(true)}
           {:else}
             <div class="classic-path-navigation">
-              <button type="button" class="path-button" onclick={() => screen === "password" ? void cancelPasswordRequest() : setScreen("browse")}>
-                <Icon name="archive" size={14} /><span>{tr("gui.nav.home")}</span>
+              <button type="button" class="path-button" title={currentArchive?.name}
+                onclick={() => screen === "password" ? void cancelPasswordRequest() : setScreen("browse")}>
+                <Icon name="archive" size={14} /><span>{tr(currentArchive ? "gui.nav.back_to_archive" : "gui.nav.home")}</span>
               </button>
             </div>
           {/if}
@@ -7493,11 +7428,11 @@
             <div class="encoding-chip accent"><Icon name="check-circle" size={14} />{tools.algorithmLabel()}</div>
           {:else if screen === "duplicates"}
             <div class="encoding-chip accent"><Icon name="search" size={14} />{tr("gui.duplicates.blake3_scan")}</div>
-          {:else if currentArchive && hasArchiveStructureWarning()}
+          {:else if browsing && hasArchiveStructureWarning()}
             <div class="encoding-chip warning"><Icon name="alert-triangle" size={14} />{tr("gui.archive.zip_index_damaged")}</div>
-          {:else if currentArchive && hasEncodingWarning()}
+          {:else if browsing && hasEncodingWarning()}
             <div class="encoding-chip warning"><Icon name="alert-triangle" size={14} />{tr("gui.encoding.gbk_suggested")}</div>
-          {:else if currentArchive}
+          {:else if browsing}
             <div
               class="encoding-chip accent archive-state-chip"
               aria-label={tr("gui.archive.open")}
@@ -7505,25 +7440,8 @@
             ><Icon name="archive" size={14} /><span>{tr("gui.archive.open")}</span></div>
           {/if}
           <div class="classic-path-tools">
-            {#if currentArchive}
-              <div class="classic-search" class:searching={Boolean(filterText().trim())} role="search" title={archiveFilterStatus()}>
-                <Icon name="search" size={14} />
-                <input
-                  bind:this={archiveSearchInput}
-                  value={filterText()}
-                  disabled={screen !== "browse"}
-                  aria-label={tr("gui.list.search_aria")}
-                  aria-busy={filterPending()}
-                  aria-keyshortcuts="ArrowDown Escape"
-                  title={tr("gui.list.search_shortcut")}
-                  placeholder={tr("gui.list.search_placeholder")}
-                  oninput={(event) => updateArchiveFilter(event.currentTarget.value)}
-                  onkeydown={onArchiveFilterKeydown}
-                />
-                {#if filterText()}
-                  <button type="button" aria-label={tr("gui.list.search_clear")} title={tr("gui.list.search_clear")} onclick={clearArchiveFilter}><Icon name="x-circle" size={13} /></button>
-                {/if}
-              </div>
+            {#if browsing}
+              {@render archiveSearch(true)}
             {/if}
             <button
               bind:this={quickActionButton}
@@ -7535,8 +7453,8 @@
               onclick={toggleQuickActions}
             ><Icon name="sparkles" size={14} /></button>
           </div>
-          </div>
-        {/if}
+        </div>
+      {/if}
 
       {#if activePopover === "quickActions"}
         <div bind:this={quickActionPopover} class="quick-popover" role="menu" aria-label={tr("gui.quick.title")}
@@ -7608,14 +7526,7 @@
             {@render archiveHome("classic")}
           </div>
         {:else}
-          <ClassicArchiveBrowserHost
-            surface={classicArchiveBrowserSurface()}
-            loadingTitle={tr("gui.archive.browser_loading")}
-            loadingBody={tr("gui.archive.browser_loading_body")}
-            failureTitle={tr("gui.archive.browser_load_failed")}
-            failureBody={tr("gui.archive.browser_load_failed_body")}
-            retryLabel={tr("gui.archive.browser_retry")}
-          />
+          <ArchiveBrowserHost surface={archiveBrowserSurface("classic")} />
         {/if}
       {/if}
 

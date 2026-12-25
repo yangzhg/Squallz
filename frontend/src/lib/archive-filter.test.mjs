@@ -72,7 +72,6 @@ test("archive search spans paths and rejects cancelled, failed, and stale result
       {
         previewRows: rows,
         selected: ["secret.7z"],
-        selectedSize: 1_024,
       },
     );
     archive.selectAllLoaded();
@@ -80,6 +79,8 @@ test("archive search spans paths and rejects cancelled, failed, and stale result
       [...archive.selectedPaths()].sort(),
       rows.map((row) => row.path).sort(),
     );
+    assert.equal(archive.selectedSize(), null);
+    archive.toggleSelect(rows[0]);
     assert.equal(archive.selectedSize(), 1_536);
 
     const manyRows = Array.from({ length: archive.PAGE_SIZE * 2 + 37 }, (_, index) => ({

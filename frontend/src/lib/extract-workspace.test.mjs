@@ -8,6 +8,9 @@ const server = await createTestServer();
 test.after(() => server.close());
 const fixture = await extractionFixture(server);
 test.afterEach(() => fixture.dispose());
+const { render } = await server.ssrLoadModule("svelte/server");
+const { default: Workspace } = await server.ssrLoadModule("/src/components/ExtractWorkspace.svelte");
+const { loadLocale, tFallback: tr } = await server.ssrLoadModule("/src/lib/i18n.svelte.ts");
 const { ipc } = await server.ssrLoadModule("/src/lib/ipc.ts");
 const original = { planExtract: ipc.planExtract, cancelExtractPlan: ipc.cancelExtractPlan };
 test.afterEach(() => Object.assign(ipc, original));
@@ -28,7 +31,13 @@ function harness() {
     submitCurrentArchiveJob: async (spec) => { calls.push(["submit", spec]); return true; },
     submitJob: async (spec) => { calls.push(["submit", spec]); return calls.length; },
   };
-  return { session: fixture.install(context), context, calls };
+  const session = fixture.install(context);
+  const bridge = { archiveTitle: "outer.zip", archiveLine: "/Archive/outer.zip", warning: "",
+    password: "", testEnabled: true, onReady() {}, onTest() {}, onBatch() {} };
+  const display = (variant) => render(Workspace, { props: {
+    variant, session, view: context.extractView, presets: context.presets, bridge,
+  } }).body;
+  return { session, context, calls, display };
 }
 
 test("disposing extraction abandons a module load before native open and an already open picker after resolution", async () => {
@@ -100,32 +109,84 @@ test("late review submissions preserve accepted history without replacing the ne
 });
 
 test("both extract skins read one session and localized plan without exposing the opaque archive source", async () => {
-  const { render } = await server.ssrLoadModule("svelte/server");
-  const { default: ExtractWorkspace } = await server.ssrLoadModule("/src/components/ExtractWorkspace.svelte");
-  const { loadLocale, tFallback } = await server.ssrLoadModule("/src/lib/i18n.svelte.ts");
-  const { session, context } = harness();
+  const { session, context, display } = harness();
   session.options.syncArchive(context.currentArchive);
   session.options.acceptDestination("/Exact/完整输出目录");
   session.open("selection", ["notes.txt"]);
-  const bridge = { archiveTitle: "outer.zip", archiveLine: "/Archive/outer.zip", warning: "",
-    password: "", testEnabled: true, onReady() {}, onTest() {}, onBatch() {} };
   for (const locale of ["en-US", "zh-CN"]) {
     await loadLocale(locale);
     for (const variant of ["modern", "classic"]) {
-      const { body } = render(ExtractWorkspace, { props: {
-        variant, session, view: context.extractView, presets: context.presets, bridge,
-      } });
+      const body = display(variant);
       assert.ok(body.includes("/Exact/完整输出目录"));
-      assert.ok(body.includes(tFallback("gui.extract.plan_heading")));
-      assert.ok(body.includes(tFallback("gui.selection.count_selected").replace("{count}", "1")));
+      assert.ok(body.includes(tr("gui.extract.plan_heading")));
+      assert.ok(body.includes(tr("gui.selection.count_selected", { count: 1 })));
+      assert.ok(body.includes(tr("gui.action.extract_selected")));
+      assert.ok(body.includes(tr("gui.action.test_archive")));
+      assert.ok(body.includes(tr("gui.extract.review_batch")));
       assert.doesNotMatch(body, /squallz-archive:|gui\.extract\.|style=/);
-      if (variant === "modern") {
-        const destinations = body.match(/<div class="destination-grid"[\s\S]*?<\/div>/u)?.[0];
-        assert.equal(destinations.match(/class="extract-destination-check"/gu)?.length, 4);
-        assert.equal(destinations.match(/aria-pressed="true"/gu)?.length, 1);
+      const destinations = body.match(/<div class="destination-grid"[\s\S]*?<\/div>/u)?.[0];
+      assert.equal(destinations.match(/class="extract-destination-check"/gu)?.length, 4);
+      assert.equal(destinations.match(/aria-pressed="true"/gu)?.length, 1);
+    }
+  }
+});
+
+test("both skins show the resolved folder, current conflict action and space blocker without exposing a stale plan", async () => {
+  const { session, display } = harness();
+  session.open("all", null);
+  const plan = { destination: "/Archive/outer", layout: "wrap_in_folder", space_ok: false,
+    entries: 4, files: 3, directories: 1, symlinks: 0, hardlinks: 0, other: 0, estimated_conflicts: 2,
+    total_bytes: 12, required_free_bytes: 8192, available_bytes: 1, input_guard: "private-guard" };
+  ipc.planExtract = async () => ({ ...plan });
+  await session.retry();
+  for (const locale of ["en-US", "zh-CN"]) {
+    await loadLocale(locale);
+    for (const variant of ["modern", "classic"]) {
+      const body = display(variant);
+      assert.match(body, /id="extract-destination-path">\/Archive\/outer<\/strong>/u);
+      assert.ok(body.includes(tr("gui.extract.layout_wrapped")));
+      assert.ok(body.includes(tr("gui.extract.plan_recheck_space")));
+      assert.ok(body.includes(tr("gui.extract.conflict_count", { count: 2 })));
+      assert.ok(body.includes(tr("gui.extract.plan_scope", { entries: 4 })));
+      assert.ok(!body.includes(`${tr("gui.extract.plan_links")} 0`));
+      assert.match(body, /<button [^>]*disabled[^>]*aria-describedby="extract-destination-path"/u);
+      assert.doesNotMatch(body, /private-guard|squallz-archive:/u);
+      for (const value of ["ask", "skip", "rename", "overwrite"]) {
+        session.selectPolicy({ kind: "overwrite", value });
+        const action = tr(`gui.extract.overwrite.${value}`);
+        assert.ok(display(variant).includes(tr("gui.extract.plan_conflict_action", { count: 2, action })));
       }
     }
   }
+  plan.space_ok = true;
+  plan.available_bytes = 16384;
+  await session.retry();
+  assert.doesNotMatch(display("modern").match(/<button [^>]*aria-describedby="extract-destination-path"[^>]*>/u)[0], /disabled/u);
+  ipc.planExtract = async () => { throw new Error("private failure"); };
+  await session.retry();
+  const failed = display("classic");
+  assert.ok(failed.includes(tr("gui.extract.plan_retry")));
+  assert.doesNotMatch(failed, /private failure|id="extract-destination-path">\/Archive\/outer/u);
+});
+
+test("an empty preflight explains what to change and cannot queue a no-op extraction", async () => {
+  const { session, context, calls, display } = harness();
+  session.open("all", null);
+  ipc.planExtract = async () => ({ entries: 0, space_ok: true, destination: "/Archive" });
+  await session.retry();
+  assert.equal(session.plan.phase, "empty");
+  for (const locale of ["en-US", "zh-CN"]) {
+    await loadLocale(locale);
+    assert.equal(context.extractView.extractStartBlockedReason(), tr("gui.extract.plan_empty"));
+    for (const variant of ["modern", "classic"]) {
+      const body = display(variant);
+      assert.ok(body.includes(tr("gui.empty.no_entries")));
+      assert.ok(body.includes(tr("gui.extract.plan_empty")));
+      assert.ok(!body.includes(tr("gui.extract.plan_retry")));
+    }
+  }
+  await session.start();
+  assert.deepEqual(calls, [["notice", tr("gui.extract.plan_empty")]]);
 });
 
 test("retry from the keyboard keeps focus inside the plan when the button disappears", () => {
@@ -137,7 +198,7 @@ test("retry from the keyboard keeps focus inside the plan when the button disapp
     const headingElement = { focus() { document.activeElement = this; } };
     let focusedWhenLoading;
     const { retry } = evaluateFunctions(source, ["retry"], {
-      document, headingElement, onRetry() { focusedWhenLoading = document.activeElement; },
+      document, headingElement, session: { retry() { focusedWhenLoading = document.activeElement; } },
     });
     retry({ currentTarget: button });
     assert.equal(focusedWhenLoading, activeElement === button ? headingElement : outside);
@@ -146,16 +207,12 @@ test("retry from the keyboard keeps focus inside the plan when the button disapp
 
 test("the Extract hint asks for a source before offering a destination", async () => {
   const { context } = harness();
-  const { tFallback: tr } = await server.ssrLoadModule("/src/lib/i18n.svelte.ts");
   context.currentArchive = null;
   assert.equal(context.extractView.extractDestinationHint(), tr("gui.archive.extract_dialog_title"));
 });
 
 test("an ask-for-folder preset plans and writes only to the folder actually chosen", async () => {
-  const { session, context, calls } = harness();
-  const { render } = await server.ssrLoadModule("svelte/server");
-  const { default: Workspace } = await server.ssrLoadModule("/src/components/ExtractWorkspace.svelte");
-  const { loadLocale, tFallback: tr } = await server.ssrLoadModule("/src/lib/i18n.svelte.ts");
+  const { session, context, calls, display } = harness();
   const checked = [];
   ipc.planExtract = async (_path, _display, dest) => {
     checked.push(dest);
@@ -170,15 +227,13 @@ test("an ask-for-folder preset plans and writes only to the folder actually chos
   assert.equal(session.plan.phase, "idle");
   assert.equal(session.input, null);
   assert.deepEqual(checked, ["/default/archive"]);
-  const bridge = { archiveTitle: "outer.zip", archiveLine: "/Archive/outer.zip", warning: "",
-    password: "", testEnabled: true, onReady() {}, onTest() {}, onBatch() {} };
   for (const locale of ["en-US", "zh-CN"]) {
     await loadLocale(locale);
     for (const variant of ["modern", "classic"]) {
-      const { body } = render(Workspace, { props: { variant, session, view: context.extractView, presets: context.presets, bridge } });
+      const body = display(variant);
       assert.ok(body.includes(tr("gui.extract.destination_not_selected")));
       assert.ok(body.includes(tr("gui.extract.choose_before_plan")));
-      assert.equal(context.extractView.extractActionLabel(variant), tr("gui.extract.choose_destination_title"));
+      assert.equal(context.extractView.extractActionLabel(), tr("gui.extract.choose_destination_title"));
       assert.equal(context.extractView.extractStartBlockedReason(), "");
     }
   }

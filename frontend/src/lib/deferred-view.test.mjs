@@ -31,8 +31,8 @@ function assertLoading(body, tag = "section") {
 
 test("deferred browser, inspector and settings views retain their loading regions", async () => {
   for (const [name, props, wrapper] of [
-    ["ModernArchiveBrowserHost", { surface: {} }, /deferred-workspace-state modern-browser-deferred-state/u],
-    ["ClassicArchiveBrowserHost", { surface: {} }, /<div class="classic-body classic-browser-deferred">/u],
+    ["ArchiveBrowserHost", { surface: { tr, view: { variant: "modern" } } }, /deferred-workspace-state modern-browser-deferred-state/u],
+    ["ArchiveBrowserHost", { surface: { tr, view: { variant: "classic" } } }, /<div class="classic-body classic-browser-deferred">/u],
     ["ModernInspectorHost", { surface: { view: { kind: "archive", preview: { busy: true } } }, ariaLabel: "Archive inspector" },
       /<aside class="modern-inspector preview-open" aria-label="Archive inspector">/u],
     ["SettingsWorkspaceHost", { workspace: {} }, /<strong>Loading workspace<\/strong>/u],
@@ -40,7 +40,7 @@ test("deferred browser, inspector and settings views retain their loading region
     const body = await pendingHost(name, props);
     assertLoading(body);
     assert.match(body, wrapper, name);
-    assert.match(body, /Preparing controls/u);
+    assert.ok(body.includes(name === "ArchiveBrowserHost" ? tr("gui.archive.browser_loading_body") : messages.loadingBody));
   }
 });
 

@@ -45,7 +45,7 @@
       detail: string;
       method: string;
       custom: {
-        value: number;
+        value: number | string;
         error: string;
         disabled: boolean;
         title: string;
@@ -450,7 +450,7 @@
         type="range"
         min="1"
         max="9"
-        value={surface.compression.custom.value}
+        value={surface.compression.level}
         disabled={surface.compression.custom.disabled}
         title={surface.compression.custom.title}
         aria-label={surface.compression.custom.rangeAriaLabel}

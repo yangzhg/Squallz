@@ -921,10 +921,15 @@ test("virtual rows keep cold and mixed page slots and clamp after the list shrin
       archiveBrowseRecoveryState: () => null, archiveSelectionControl: () => ({}), selectedSummary: () => "",
       archiveEditingStatus: () => null, archiveEdit: { reviewView: null }, archiveStructureWarningText: () => null,
       archivePreviewActions: () => ({}), openCurrentArchiveRecoveryConfiguration() {}, toggleAllArchiveEntries() {},
+      archivePreviewView: () => ({}), archiveToolbar: () => ({}), hasEncodingWarning: () => false,
+      archiveTitle: () => "", archiveFormat: () => "", archiveEntryCountLabel: String,
+      noEntriesLabel: () => "", archiveFilterStatus: () => "", clearArchiveSelection() {},
+      selectEntry() {}, activateEntry() {}, openSearchResultFolder() {}, onEntryKeydown() {},
+      openEntryContext() {}, toggleEntrySelection() {}, previewDisplayEntry() {},
     };
     const app = vm.runInNewContext(`${runtime}\n({browseVirtualWindow, archiveBrowserSurface})`, context);
-    const classic = () => app.archiveBrowserSurface(42).view;
-    const modern = () => app.archiveBrowserSurface(42).view;
+    const classic = () => app.archiveBrowserSurface("classic").view;
+    const modern = () => app.archiveBrowserSurface("modern").view;
     let resize;
     context.ResizeObserver = class {
       constructor(callback) { resize = callback; }
@@ -933,7 +938,7 @@ test("virtual rows keep cold and mixed page slots and clamp after the list shrin
     };
     context.$effect = (run) => run();
     const list = Object.assign(new EventTarget(), { scrollTop: 0, clientHeight: 420 });
-    const mount = app.archiveBrowserSurface(42).mountBrowseViewport;
+    const mount = app.archiveBrowserSurface("modern").mountBrowseViewport;
     let viewport = mount(list);
     const scrollTo = (top) => {
       list.scrollTop = top;
@@ -1016,7 +1021,7 @@ test("virtual rows keep cold and mixed page slots and clamp after the list shrin
           assert.equal(list.scrollTop, 0);
           assert.equal(app.browseVirtualWindow(42).start, 0);
         };
-        app.archiveBrowserSurface(42).onSort("size");
+        app.archiveBrowserSurface(mode).onSort("size");
       }
     });
     scrollTo(10_000 * 42);

@@ -1,196 +1,119 @@
 <script lang="ts">
-  import type {
-    CreateCompletionAction,
-    CreateDestinationBase,
-    PostSuccessAction,
-  } from "../lib/ipc";
+  import type { CreateDraftEdit } from "../lib/create-options-draft.svelte";
+  import type { CreateSession } from "../lib/create-session.svelte";
+  import { tFallback as tr } from "../lib/i18n.svelte";
   import Icon from "./Icon.svelte";
 
-  let {
-    instanceId,
-    variant,
-    destination,
-    completion,
-    postSuccess,
-    testAfterCreate,
-    testAfterCreateRequired,
-    outputPreview,
-    showOutputPreview = false,
-    defaultFolder,
-    fileManager,
-    trashName,
-    disabled = false,
-    disabledReason = "",
-    openDisabledReason = "",
-    trashDisabledReason = "",
-    tr,
-    onDestinationChange,
-    onCompletionChange,
-    onPostSuccessChange,
-    onTestAfterCreateChange,
-  }: {
-    instanceId: string;
+  type Choice = {
+    edit: Extract<CreateDraftEdit, { kind: "destinationBase" | "completion" | "postSuccess" }>;
+    title: string;
+    detail: string;
+    reason?: string;
+  };
+
+  let { variant, session, outputPreview }: {
     variant: "modern" | "classic";
-    destination: CreateDestinationBase;
-    completion: CreateCompletionAction;
-    postSuccess: PostSuccessAction;
-    testAfterCreate: boolean;
-    testAfterCreateRequired: boolean;
+    session: CreateSession;
     outputPreview: string;
-    showOutputPreview?: boolean;
-    defaultFolder: string;
-    fileManager: string;
-    trashName: string;
-    disabled?: boolean;
-    disabledReason?: string;
-    openDisabledReason?: string;
-    trashDisabledReason?: string;
-    tr: (key: string, fallback?: string) => string;
-    onDestinationChange: (value: CreateDestinationBase) => void;
-    onCompletionChange: (value: CreateCompletionAction) => void;
-    onPostSuccessChange: (value: PostSuccessAction) => void;
-    onTestAfterCreateChange: (value: boolean) => void;
   } = $props();
 
-  const destinationOptions: CreateDestinationBase[] = ["ask", "source_parent", "default_directory"];
-  const completionOptions: CreateCompletionAction[] = ["none", "reveal_output", "open_in_squallz"];
-  const postSuccessOptions: PostSuccessAction[] = ["keep_source", "trash_source"];
-
-  function destinationTitle(value: CreateDestinationBase): string {
-    if (value === "source_parent") return tr("gui.create.output.destination.source_parent");
-    if (value === "default_directory") return tr("gui.create.output.destination.default_directory");
-    return tr("gui.create.output.destination.ask");
-  }
-
-  function destinationDetail(value: CreateDestinationBase): string {
-    if (value === "source_parent") {
-      return tr(
-        "gui.create.output.destination.source_parent_detail",
-      );
-    }
-    if (value === "default_directory") {
-      return defaultFolder
-        ? tr("gui.create.output.destination.default_directory_detail").replace("{folder}", defaultFolder)
-        : tr("gui.create.output.destination.default_directory_missing");
-    }
-    return tr("gui.create.output.destination.ask_detail");
-  }
-
-  function completionTitle(value: CreateCompletionAction): string {
-    if (value === "reveal_output") {
-      return tr("gui.create.output.completion.reveal").replace("{fileManager}", fileManager);
-    }
-    if (value === "open_in_squallz") return tr("gui.create.output.completion.open");
-    return tr("gui.create.output.completion.none");
-  }
-
-  function completionDetail(value: CreateCompletionAction): string {
-    if (value === "reveal_output") {
-      return tr("gui.create.output.completion.reveal_detail").replace("{fileManager}", fileManager);
-    }
-    if (value === "open_in_squallz") {
-      return tr("gui.create.output.completion.open_detail");
-    }
-    return tr("gui.create.output.completion.none_detail");
-  }
-
-  function postSuccessTitle(value: PostSuccessAction): string {
-    return value === "trash_source"
-      ? tr("gui.create.output.source.trash").replace("{trash}", trashName)
-      : tr("gui.create.output.source.keep");
-  }
-
-  function postSuccessDetail(value: PostSuccessAction): string {
-    return value === "trash_source"
-      ? tr("gui.create.output.source.trash_detail").replace("{trash}", trashName)
-      : tr("gui.create.output.source.keep_detail");
-  }
-
-  function optionDisabled(value: CreateCompletionAction): boolean {
-    return disabled || (value === "open_in_squallz" && openDisabledReason.length > 0);
-  }
-
-  function optionReason(value: CreateCompletionAction): string {
-    return value === "open_in_squallz" ? openDisabledReason || disabledReason : disabledReason;
-  }
-
-  function sourceOptionDisabled(value: PostSuccessAction): boolean {
-    return disabled || (value === "trash_source" && trashDisabledReason.length > 0);
-  }
-
-  function sourceOptionReason(value: PostSuccessAction): string {
-    return value === "trash_source" ? trashDisabledReason || disabledReason : disabledReason;
-  }
-
-  function integrityDetail(): string {
-    if (testAfterCreateRequired) {
-      return tr(
-        "gui.create.output.integrity.required_detail",
-      ).replace("{trash}", trashName);
-    }
-    return tr(
-      "gui.create.output.integrity.detail",
-    );
-  }
+  const state = $derived(session.options.state);
+  const instanceId = $derived(`${variant}-create-output`);
+  const locked = $derived(session.view.optionsLockedReason());
+  const folder = $derived(session.port.read().defaultDirectory);
+  const trash = $derived(session.port.trashName());
+  const fileManager = $derived(session.port.fileManager());
+  const moveOriginals = $derived(state.postSuccess === "trash_source");
+  const test = $derived(session.options.effectiveTestAfterCreate);
+  const integrityDetail = $derived(moveOriginals
+    ? tr("gui.create.output.integrity.required_detail", { trash })
+    : tr("gui.create.output.integrity.detail"));
   const completionSummary = $derived([
-    completion !== "none" && completionTitle(completion),
-    testAfterCreate && tr("gui.create.output.integrity.enabled_summary"),
-    postSuccessTitle(postSuccess),
+    state.completion !== "none" && session.view.completionSummaryLabel(),
+    test && session.view.integritySummaryLabel(),
+    session.view.sourceHandlingSummaryLabel(),
   ].filter(Boolean).join(" · "));
+
+  const destinations: Choice[] = $derived([
+    {
+      edit: { kind: "destinationBase", value: "ask" },
+      title: tr("gui.create.output.destination.ask"),
+      detail: tr("gui.create.output.destination.ask_detail"),
+    },
+    {
+      edit: { kind: "destinationBase", value: "source_parent" },
+      title: tr("gui.create.output.destination.source_parent"),
+      detail: tr("gui.create.output.destination.source_parent_detail"),
+    },
+    {
+      edit: { kind: "destinationBase", value: "default_directory" },
+      title: tr("gui.create.output.destination.default_directory"),
+      detail: folder ? tr("gui.create.output.destination.default_directory_detail", { folder })
+        : tr("gui.create.output.destination.default_directory_missing"),
+    },
+  ]);
+  const completions: Choice[] = $derived([
+    {
+      edit: { kind: "completion", value: "none" },
+      title: tr("gui.create.output.completion.none"),
+      detail: tr("gui.create.output.completion.none_detail"),
+    },
+    {
+      edit: { kind: "completion", value: "reveal_output" },
+      title: tr("gui.create.output.completion.reveal", { fileManager }),
+      detail: tr("gui.create.output.completion.reveal_detail", { fileManager }),
+    },
+    {
+      edit: { kind: "completion", value: "open_in_squallz" },
+      title: tr("gui.create.output.completion.open"),
+      detail: tr("gui.create.output.completion.open_detail"),
+      reason: session.view.openCompletionDisabledReason(),
+    },
+  ]);
+  const originals: Choice[] = $derived([
+    {
+      edit: { kind: "postSuccess", value: "keep_source" },
+      title: tr("gui.create.output.source.keep"),
+      detail: tr("gui.create.output.source.keep_detail"),
+    },
+    {
+      edit: { kind: "postSuccess", value: "trash_source" },
+      title: tr("gui.create.output.source.trash", { trash }),
+      detail: tr("gui.create.output.source.trash_detail", { trash }),
+      reason: session.view.trashSourceDisabledReason(),
+    },
+  ]);
 </script>
 
-{#snippet destinationFields()}
-  <fieldset class="create-output-fieldset create-destination-field" disabled={disabled} title={disabledReason}>
-    <legend>{tr("gui.create.output.destination.title")}</legend>
-    <div class="create-output-options" role="radiogroup">
-      {#each destinationOptions as value}
-        <label class="create-output-choice" class:selected={destination === value} class:disabled>
-          <input
-            type="radio"
-            name={`${instanceId}-create-destination`}
-            value={value}
-            checked={destination === value}
-            {disabled}
-            aria-describedby={`${instanceId}-destination-${value}-detail`}
-            onchange={() => onDestinationChange(value)}
-          />
-          <span>
-            <strong>{destinationTitle(value)}</strong>
-            <small
-              id={`${instanceId}-destination-${value}-detail`}
-              class:create-output-dynamic-path={value === "default_directory" && defaultFolder.length > 0}
-            >{destinationDetail(value)}</small>
-          </span>
-        </label>
-      {/each}
-    </div>
-  </fieldset>
-{/snippet}
-
-{#snippet completionFields()}
-  <fieldset class="create-output-fieldset" disabled={disabled} title={disabledReason}>
-    <legend>{tr("gui.create.output.completion.title")}</legend>
-    <div class="create-output-options" role="radiogroup">
-      {#each completionOptions as value}
+{#snippet choices(name: string, heading: string, items: Choice[])}
+  <fieldset class="create-output-fieldset" class:create-destination-field={name === "destination"} disabled={Boolean(locked)} title={locked}>
+    <legend>{heading}</legend>
+    <div class="create-output-options">
+      {#each items as { edit, title, detail, reason } (edit.value)}
+        {@const selected = state[edit.kind] === edit.value}
+        {@const detailId = `${instanceId}-${name}-${edit.value}-detail`}
         <label
           class="create-output-choice"
-          class:selected={completion === value}
-          class:disabled={optionDisabled(value)}
-          title={optionReason(value)}
+          class:selected
+          class:warning={edit.value === "trash_source"}
+          class:disabled={Boolean(reason || locked)}
+          title={reason || locked}
         >
           <input
             type="radio"
-            name={`${instanceId}-create-completion`}
-            value={value}
-            checked={completion === value}
-            disabled={optionDisabled(value)}
-            aria-label={optionReason(value) ? `${completionTitle(value)} · ${optionReason(value)}` : completionTitle(value)}
-            aria-describedby={`${instanceId}-completion-${value}-detail`}
-            onchange={() => onCompletionChange(value)}
+            name={`${instanceId}-create-${name}`}
+            value={edit.value}
+            checked={selected}
+            disabled={Boolean(reason || locked)}
+            aria-label={title}
+            aria-describedby={detailId}
+            onchange={() => session.edit(edit)}
           />
           <span>
-            <strong>{completionTitle(value)}</strong>
-            <small id={`${instanceId}-completion-${value}-detail`}>{optionReason(value) || completionDetail(value)}</small>
+            <strong>{title}</strong>
+            <small id={detailId} class:create-output-dynamic-path={edit.value === "default_directory" && Boolean(folder)}>
+              {reason || locked || detail}
+            </small>
           </span>
         </label>
       {/each}
@@ -198,95 +121,50 @@
   </fieldset>
 {/snippet}
 
-{#snippet integrityFields()}
-  <fieldset class="create-output-fieldset" disabled={disabled} title={disabledReason}>
-    <legend>{tr("gui.create.output.integrity.title")}</legend>
-    <div class="create-output-options create-output-options-compact">
+{#if variant === "classic"}
+  <div class="classic-label">{tr("gui.create.output.destination.title")}</div>
+{/if}
+<section class="create-output-card" class:create-output-classic={variant === "classic"}>
+  {@render choices("destination", tr("gui.create.output.destination.title"), destinations)}
+  {#if !session.sources.length}
+    <p class="create-destination-preview"><span>{tr("gui.create.output.preview")}</span><strong>{outputPreview}</strong></p>
+  {/if}
+  <details class="workspace-summary-disclosure create-completion-options">
+    <summary>
+      <strong>{tr("gui.create.output.completion.title")}</strong>
+      <small class:warning={moveOriginals}>{completionSummary}</small>
+      {#if variant === "modern"}<Icon name="chevron-down" size={16} class="create-advanced-chevron" />{/if}
+    </summary>
+    {@render choices("completion", tr("gui.create.output.completion.title"), completions)}
+    {@render choices("source-action", tr("gui.create.output.source.title"), originals)}
+    <fieldset class="create-output-fieldset" disabled={Boolean(locked)} title={locked}>
+      <legend>{tr("gui.create.output.integrity.title")}</legend>
       <label
         class="create-output-choice"
-        class:selected={testAfterCreate}
-        class:disabled={disabled || testAfterCreateRequired}
-        title={testAfterCreateRequired ? integrityDetail() : disabledReason}
+        class:selected={test}
+        class:disabled={Boolean(locked) || moveOriginals}
+        title={moveOriginals ? integrityDetail : locked}
       >
         <input
           type="checkbox"
           name={`${instanceId}-create-integrity-test`}
-          checked={testAfterCreate}
-          disabled={disabled || testAfterCreateRequired}
+          checked={test}
+          disabled={Boolean(locked) || moveOriginals}
+          aria-label={tr("gui.create.output.integrity.test_after_create")}
           aria-describedby={`${instanceId}-integrity-test-detail`}
-          onchange={(event) => onTestAfterCreateChange((event.currentTarget as HTMLInputElement).checked)}
+          onchange={(event) => session.edit({ kind: "testAfterCreate", value: event.currentTarget.checked })}
         />
         <span>
           <strong>{tr("gui.create.output.integrity.test_after_create")}</strong>
-          <small id={`${instanceId}-integrity-test-detail`}>{integrityDetail()}</small>
+          <small id={`${instanceId}-integrity-test-detail`}>{integrityDetail}</small>
         </span>
       </label>
-    </div>
-  </fieldset>
-{/snippet}
-
-{#snippet sourceFields()}
-  <fieldset class="create-output-fieldset" disabled={disabled} title={disabledReason}>
-    <legend>{tr("gui.create.output.source.title")}</legend>
-    <div class="create-output-options create-output-options-compact" role="radiogroup">
-      {#each postSuccessOptions as value}
-        <label
-          class="create-output-choice"
-          class:selected={postSuccess === value}
-          class:warning={value === "trash_source"}
-          class:disabled={sourceOptionDisabled(value)}
-          title={sourceOptionReason(value)}
-        >
-          <input
-            type="radio"
-            name={`${instanceId}-create-source-action`}
-            value={value}
-            checked={postSuccess === value}
-            disabled={sourceOptionDisabled(value)}
-            aria-label={sourceOptionReason(value) ? `${postSuccessTitle(value)} · ${sourceOptionReason(value)}` : postSuccessTitle(value)}
-            aria-describedby={`${instanceId}-source-${value}-detail`}
-            onchange={() => onPostSuccessChange(value)}
-          />
-          <span>
-            <strong>{postSuccessTitle(value)}</strong>
-            <small id={`${instanceId}-source-${value}-detail`}>{sourceOptionReason(value) || postSuccessDetail(value)}</small>
-          </span>
-        </label>
-      {/each}
-    </div>
-    {#if postSuccess === "trash_source"}
-      <p class="create-output-warning" role="status">
-        <Icon name="alert-triangle" size={15} />
-        <span>{tr("gui.create.output.source.trash_warning").replace("{trash}", trashName)}</span>
-      </p>
-    {/if}
-  </fieldset>
-{/snippet}
-
-{#if variant === "modern"}
-  <section class="create-output-card">
-    {@render destinationFields()}
-    {#if showOutputPreview}
-      <p class="create-destination-preview"><span>{tr("gui.create.output.preview")}</span><strong>{outputPreview}</strong></p>
-    {/if}
-    <details class="workspace-summary-disclosure create-completion-options">
-      <summary>
-        <strong>{tr("gui.create.output.completion.title")}</strong>
-        <small class:warning={postSuccess === "trash_source"}>{completionSummary}</small>
-        <Icon name="chevron-down" size={16} class="create-advanced-chevron" />
-      </summary>
-      {@render completionFields()}
-      {@render integrityFields()}
-      {@render sourceFields()}
-    </details>
-  </section>
-{:else}
-  <div class="classic-label classic-create-section-target">{tr("gui.create.output.destination.title")}</div>
-  <div class="classic-input create-output-classic">{@render destinationFields()}</div>
-  <div class="classic-label">{tr("gui.create.output.completion.title")}</div>
-  <div class="classic-input create-output-classic">{@render completionFields()}</div>
-  <div class="classic-label">{tr("gui.create.output.integrity.title")}</div>
-  <div class="classic-input create-output-classic">{@render integrityFields()}</div>
-  <div class="classic-label">{tr("gui.create.output.source.title")}</div>
-  <div class="classic-input create-output-classic">{@render sourceFields()}</div>
-{/if}
+    </fieldset>
+  </details>
+  {#if moveOriginals}
+    <p class="create-output-warning" role="status">
+      <Icon name="alert-triangle" size={15} />
+      <span>{tr("gui.create.output.source.trash_warning", { trash })}</span>
+    </p>
+  {/if}
+</section>

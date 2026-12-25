@@ -1,14 +1,14 @@
+import { SvelteSet } from "svelte/reactivity";
 import { tFallback as tr } from "./i18n.svelte";
 import { recordOperation } from "./history.svelte";
 import { formatBytes } from "./format";
 import {
   createFormats, createFormatIds, createProfileIds,
-  type CreateFormatId, type CreateProfileId, type FormatCapabilityCard,
+  type CreateFormatId, type CreateProfileId,
 } from "./ui-model";
-import { desktopBasename, desktopDirname, joinDesktopPath, archiveBaseOrDefault } from "./desktop-path";
+import { desktopBasename, desktopDirname, desktopPathKey, joinDesktopPath, archiveBaseOrDefault } from "./desktop-path";
 import {
-  createSourcePaths, includesCreateSourcePath, mergeCreateSources, removeCreateSourcesByPaths,
-  toggleCreateSourcePath, type CreateSourceKind, type CreateSourceRoot,
+  createSourcePaths, mergeCreateSources, type CreateSourceKind, type CreateSourceRoot,
 } from "./create-sources";
 import { CreateOptionsDraft, type CreateDraftEdit, type CreateDraftChange } from "./create-options-draft.svelte";
 import {
@@ -41,7 +41,6 @@ export interface CreateSessionPort extends Omit<CreatePreflightServices, "ensure
   openRecovery: () => void;
   fileManager: () => string;
   trashName: () => string;
-  featuredFormats: () => FormatCapabilityCard[];
   forwardEvent?: (event: CreatePreflightEvent) => boolean;
   listen?: (receive: (event: CreatePreflightEvent) => void) => Promise<() => void>;
 }
@@ -68,7 +67,7 @@ export class CreateSession {
   readonly preflight: CreatePreflightSession;
   readonly view: CreatePresentation;
   sources = $state<CreateSourceRoot[]>([]);
-  selected = $state<string[]>([]);
+  readonly selected = new SvelteSet<string>();
   advancedOpen = $state(false);
   section = $state<ClassicCreateSection>("general");
   capability = $state<SfxCreateCapabilityDto>({
@@ -169,9 +168,9 @@ export class CreateSession {
     this.cleanup = null;
     this.port.clearFocus();
   };
-  showSection = (section: ClassicCreateSection, target: string): void => {
+  showSection = (section: ClassicCreateSection): void => {
     this.section = section;
-    this.port.scrollSection(target);
+    this.port.scrollSection(`classic-create-${section}`);
   };
   updateLevelFromInput = (event: Event, commit = false) => this.updateCustomLevel((event.currentTarget as HTMLInputElement).value, commit);
   normalizeNotice = (change: CreateDraftChange): void => {
@@ -187,8 +186,11 @@ export class CreateSession {
   validate = (): boolean => {
     const issue = this.options.validate(this.capability);
     if (!issue) return true;
-    this.advancedOpen = true;
-    this.section = issue === "invalid_part_size" || issue === "native_zip_part_size_limit" ? "volumes" : "security";
+    if (issue === "custom_level_invalid") this.section = "compression";
+    else {
+      this.advancedOpen = true;
+      this.section = issue === "invalid_part_size" || issue === "native_zip_part_size_limit" ? "volumes" : "security";
+    }
     this.port.notice(this.view.issue(issue));
     this.port.focusInvalid();
     return false;
@@ -229,7 +231,7 @@ export class CreateSession {
     recordOperation({
       status: "info",
       title: tr("gui.create.profile_selected_operation"),
-      detail: `${profile} · level ${this.options.compressionLevel}`,
+      detail: `${profile} · ${tr("gui.create.compression_level", { level: this.options.compressionLevel })}`,
     });
     this.port.notice(tr("gui.create.profile_selected_notice").replace("{profile}", profile));
   };
@@ -329,53 +331,35 @@ export class CreateSession {
     };
   };
 
-  isSelected = (path: string): boolean => {
-    return includesCreateSourcePath(this.selected, path, this.port.platform());
-  };
-
-  selectedCount = (): number => {
-    return this.sources.filter((source) => this.isSelected(source.path)).length;
-  };
-
-  allSelected = (): boolean => {
-    return this.sources.length > 0 && this.selectedCount() === this.sources.length;
-  };
+  private sourceKey = (path: string) => desktopPathKey(path, this.port.platform());
+  isSelected = (path: string) => this.selected.has(this.sourceKey(path));
 
   selectAll = (selected: boolean): void => {
     if (this.preflight.sourcesLocked()) return;
-    this.selected = selected ? [...this.inputs] : [];
+    if (!selected) this.selected.clear();
+    else for (const source of this.sources) this.selected.add(this.sourceKey(source.path));
   };
 
   toggleSelection = (path: string): void => {
     if (this.preflight.sourcesLocked()) return;
-    this.selected = toggleCreateSourcePath(
-      this.selected,
-      path,
-      this.port.platform(),
-    );
+    const key = this.sourceKey(path);
+    if (!this.selected.delete(key)) this.selected.add(key);
   };
 
-  clearSelection = (): void => {
-    if (this.preflight.sourcesLocked()) return;
-    this.selected = [];
-  };
-
-  removeSources = (paths: readonly string[]): number => {
-    if (this.preflight.sourcesLocked() || paths.length === 0) return 0;
-    const previousCount = this.sources.length;
-    const remaining = removeCreateSourcesByPaths(this.sources, paths, this.port.platform());
-    if (remaining.length === previousCount) return 0;
+  private removeSources(keys: ReadonlySet<string>): number {
+    if (this.preflight.sourcesLocked() || !keys.size) return 0;
+    const remaining = this.sources.filter(({ path }) => !keys.has(this.sourceKey(path)));
+    const removed = this.sources.length - remaining.length;
+    if (!removed) return 0;
     this.dismiss();
     this.sources = remaining;
+    for (const key of keys) this.selected.delete(key);
     this.syncContext();
-    this.selected = this.selected.filter(
-      (selected) => !includesCreateSourcePath(paths, selected, this.port.platform()),
-    );
-    return previousCount - this.sources.length;
-  };
+    return removed;
+  }
 
   removeSource = (path: string): void => {
-    if (this.removeSources([path]) === 0) return;
+    if (this.removeSources(new Set([this.sourceKey(path)])) === 0) return;
     this.port.notice(tr("gui.create.sources.removed_one", { name: desktopBasename(path, this.port.platform()) }));
   };
 
@@ -389,20 +373,20 @@ export class CreateSession {
   };
 
   clearSources = (): void => {
-    if (this.sources.length === 0 && this.selected.length === 0 && this.options.state.suggestedDestination === null) return;
+    if (this.sources.length === 0 && this.selected.size === 0 && this.options.state.suggestedDestination === null) return;
     this.dismiss();
     this.sources = [];
-    this.selected = [];
+    this.selected.clear();
     this.options.clearSuggestedDestination();
     this.syncContext();
   };
 
   review = async (): Promise<void> => {
-    if (this.inputs.length === 0) {
+    if (this.sources.length === 0) {
       this.port.notice(tr("gui.create.no_source_items"));
       return;
     }
-    await this.start([...this.inputs], "dialog");
+    await this.start(this.inputs, "dialog");
   };
 
   chooseSources = async (sourceKind: "files" | "folder") => {
@@ -469,7 +453,7 @@ export class CreateSession {
       this.port.presets().clearSelection("create");
       this.sources = mergeCreateSources([], spec.inputs.map((path) => ({ path, kind: "unknown" })), this.port.platform());
       this.syncContext();
-      this.selected = [];
+      this.selected.clear();
     });
     if (change.issue) {
       this.port.notice(this.view.issue(change.issue, change.requestedSfxTarget));
@@ -482,8 +466,8 @@ export class CreateSession {
   };
 
   outputBase = (): string => {
-    return this.inputs.length === 1
-      ? archiveBaseOrDefault(this.port.archiveStemName(desktopBasename(this.inputs[0], this.port.platform())))
+    return this.sources.length === 1
+      ? archiveBaseOrDefault(this.port.archiveStemName(desktopBasename(this.sources[0].path, this.port.platform())))
       : "archive";
   };
 

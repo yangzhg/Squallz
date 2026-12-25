@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { CreateContentPolicy } from "../lib/ipc";
+  import { createContentPolicyLabel } from "../lib/archive-option-labels";
   import ExcludeRulesEditor from "./ExcludeRulesEditor.svelte";
   import Icon from "./Icon.svelte";
 
@@ -27,36 +28,17 @@
     onRulesInput: (value: string) => void;
   } = $props();
 
-  const policyIds: CreateContentPolicy[] = ["cross_platform_clean", "keep_all_files", "custom"];
-
-  function policyTitle(policy: CreateContentPolicy): string {
-    if (policy === "cross_platform_clean") {
-      return tr("gui.create.content_policy.clean");
-    }
-    if (policy === "keep_all_files") {
-      return tr("gui.create.content_policy.keep_all");
-    }
-    return tr("gui.create.content_policy.custom");
-  }
-
-  function policyDetail(policy: CreateContentPolicy): string {
-    if (policy === "cross_platform_clean") {
-      return tr(
-        "gui.create.content_policy.clean_detail",
-      );
-    }
-    if (policy === "keep_all_files") {
-      return tr(
-        "gui.create.content_policy.keep_all_detail",
-      );
-    }
-    return tr("gui.create.content_policy.custom_detail");
-  }
+  const policies = $derived([
+    { id: "cross_platform_clean", detail: tr("gui.create.content_policy.clean_detail") },
+    { id: "keep_all_files", detail: tr("gui.create.content_policy.keep_all_detail") },
+    { id: "custom", detail: tr("gui.create.content_policy.custom_detail") },
+  ] as const);
 </script>
 
 {#snippet policyFields()}
   <div class="content-policy-options" role="radiogroup" aria-label={tr("gui.create.content_policy.title")}>
-    {#each policyIds as policy}
+    {#each policies as { id: policy, detail } (policy)}
+      {@const title = createContentPolicyLabel(policy)}
       <label class="content-policy-option" class:selected={value === policy} class:disabled title={disabledReason}>
         <input
           type="radio"
@@ -65,17 +47,17 @@
           checked={value === policy}
           {disabled}
           aria-describedby={`${variant}-content-policy-${policy}-detail`}
-          aria-label={disabledReason ? `${policyTitle(policy)} · ${disabledReason}` : policyTitle(policy)}
+          aria-label={disabledReason ? `${title} · ${disabledReason}` : title}
           onchange={() => onChange(policy)}
         />
         <span class="content-policy-copy">
           <strong>
-            {policyTitle(policy)}
+            {title}
             {#if policy === "cross_platform_clean"}
               <em>{tr("gui.create.content_policy.recommended")}</em>
             {/if}
           </strong>
-          <small id={`${variant}-content-policy-${policy}-detail`}>{policyDetail(policy)}</small>
+          <small id={`${variant}-content-policy-${policy}-detail`}>{detail}</small>
         </span>
       </label>
     {/each}
