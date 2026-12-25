@@ -120,8 +120,7 @@
   --first-run-panel-padding: 22px;
   --first-run-alternate-min-width: 238px;
   --first-run-mode-mark-size: 40px;
-  --first-run-action-min-width: 132px;
-  --archive-start-max-width: 760px;
+  --first-run-action-min-width: 96px;
   --archive-start-classic-max-width: 620px;
   --archive-start-icon-size: 76px;
   --archive-start-classic-icon-size: 52px;
@@ -131,16 +130,16 @@
   --archive-start-gap: 20px;
   --archive-start-classic-gap: 14px;
   --archive-start-actions-gap: 8px;
-  --archive-start-action-min-width: 120px;
+  --archive-start-action-min-width: 100px;
   --archive-start-copy-max-width: 540px;
   --archive-start-host-padding: 24px;
   --archive-start-host-padding-narrow: 12px;
-  --archive-home-width: 1016px;
-  --archive-home-column: 38%;
-  --archive-home-art: clamp(124px, 22vw, 304px);
-  --archive-home-space: clamp(24px, 4.5vw, 72px);
-  --archive-home-type: clamp(32px, 3.8vw, 54px);
-  --archive-home-radius: 24px;
+  --archive-home-width: 920px;
+  --archive-home-column: 30%;
+  --archive-home-art: clamp(124px, 18vw, 236px);
+  --archive-home-space: clamp(24px, 3vw, 48px);
+  --archive-home-type: clamp(28px, 3vw, 42px);
+  --archive-home-radius: 20px;
   --archive-home-ring: calc(var(--space-lg) * 4);
   --classic-commandbar-scroll-cue-width: 28px;
   --modern-sidebar-width: 180px;
@@ -192,8 +191,6 @@
   --task-center-edge: 12px;
   --task-center-badge-size: 18px;
   --task-center-progress-height: 7px;
-  --task-center-entry-padding: 14px;
-  --task-center-entry-radius: 12px;
   --task-center-backdrop-blur: 18px;
   --task-center-drag-opacity: 0.62;
   --task-center-drag-scale: 0.985;
@@ -1510,11 +1507,13 @@ select option {
 
 .first-run-primary-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-sm);
 }
 
 .first-run-primary-actions button {
+  flex: 1;
   height: var(--control-height);
   min-width: var(--first-run-action-min-width);
   display: inline-flex;
@@ -4016,11 +4015,11 @@ select option {
   box-shadow: none;
 }
 
-.design-root .modern-sidebar .sidebar-route:hover:not(:disabled, .current) {
+.design-root .modern-sidebar .sidebar-route:hover:not(:disabled, [aria-current="page"]) {
   background: color-mix(in srgb, var(--navigation-paper) 12%, transparent);
 }
 
-.design-root .modern-sidebar .sidebar-route.current {
+.design-root .modern-sidebar .sidebar-route[aria-current="page"] {
   background: var(--navigation-selected);
   color: var(--navigation-ink);
   font-weight: var(--font-weight-medium);
@@ -4037,15 +4036,6 @@ select option {
   opacity: var(--navigation-disabled-opacity);
 }
 
-.recent-card {
-  margin-top: 22px;
-  padding: 14px;
-  border-radius: 12px;
-  background: var(--color-surface-raised);
-  border: 1px solid var(--color-border-default);
-}
-
-.recent-card span,
 .block-label,
 .eyebrow {
   color: var(--color-accent);
@@ -4055,60 +4045,22 @@ select option {
   text-transform: uppercase;
 }
 
-.recent-card strong {
-  display: block;
-  margin-top: 7px;
-  font-size: var(--type-metric);
-  line-height: var(--type-metric-line);
+.sidebar-tasks svg { flex-shrink: 0; }
+.sidebar-tasks span { overflow-wrap: anywhere; }
+
+.design-root .modern-sidebar .sidebar-tasks {
+  background: color-mix(in srgb, var(--navigation-paper) 8%, transparent);
+  font-size: var(--type-control);
+  line-height: var(--type-control-line);
 }
 
-.recent-card small {
-  display: block;
-  margin-top: 4px;
-  color: var(--color-text-secondary);
-}
+@media (max-height: 720px) {
+  .modern-sidebar {
+    --navigation-row-height: calc(var(--control-height) + var(--space-xs));
+    --navigation-section-gap: var(--space-lg);
+  }
 
-.history-card {
-  display: grid;
-  gap: 8px;
-}
-
-.modern-sidebar button.history-card {
-  margin: 0;
-  width: 100%;
-  height: auto;
-  display: grid;
-  align-items: stretch;
-  align-content: start;
-  justify-content: stretch;
-  padding: var(--task-center-entry-padding);
-  border: var(--border-width-control) solid var(--color-border-default);
-  border-radius: var(--task-center-entry-radius);
-  background: var(--color-surface-raised);
-  text-align: left;
-}
-
-.modern-sidebar button.history-card > span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.modern-sidebar button.history-card strong,
-.modern-sidebar button.history-card small {
-  width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.modern-sidebar button.history-card strong {
-  overflow: visible;
-  overflow-wrap: anywhere;
-  text-overflow: clip;
-  text-wrap: balance;
-  white-space: normal;
-  word-break: normal;
+  .sidebar-footer { gap: var(--space-xs); }
 }
 
 .modern-content {
@@ -4222,8 +4174,9 @@ select option {
 }
 
 .archive-workspace.no-archive {
-  grid-template-rows: minmax(0, 1fr);
-  place-items: center;
+  grid-template-rows: minmax(min-content, 1fr);
+  grid-template-columns: minmax(0, 1fr);
+  place-items: safe center;
   padding: var(--archive-start-host-padding);
   overflow: auto;
 }
@@ -4555,8 +4508,25 @@ select option {
   outline-offset: var(--border-width-focus);
 }
 
+.archive-home {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--archive-start-gap);
+  width: min(100%, var(--archive-home-width));
+}
+
+.archive-home.classic-home {
+  width: min(100%, var(--archive-start-classic-max-width));
+  gap: var(--archive-start-classic-gap);
+}
+
+.archive-home:has(.recent-compact) {
+  --archive-home-art: clamp(112px, 14vw, 172px);
+  --archive-home-space: clamp(20px, 2.4vw, 32px);
+  --archive-home-type: clamp(26px, 2.4vw, 34px);
+}
+
 .archive-start-state {
-  width: min(100%, var(--archive-start-max-width));
   display: grid;
   grid-template-columns: var(--archive-start-icon-size) minmax(0, 1fr);
   align-items: center;
@@ -4571,7 +4541,6 @@ select option {
 }
 
 .archive-start-state.variant-classic {
-  width: min(100%, var(--archive-start-classic-max-width));
   grid-template-columns: var(--archive-start-classic-icon-size) minmax(0, 1fr);
   gap: var(--archive-start-classic-gap);
   padding: var(--archive-start-classic-padding);
@@ -4583,7 +4552,6 @@ select option {
 .archive-start-state.variant-modern {
   position: relative;
   isolation: isolate;
-  width: min(100%, var(--archive-home-width));
   grid-template-columns: minmax(0, 1fr) var(--archive-home-column);
   gap: var(--space-lg);
   overflow: hidden;
@@ -4647,35 +4615,12 @@ select option {
   text-wrap: pretty;
 }
 
-.variant-modern .archive-start-actions {
-  margin-top: calc(var(--space-lg) + var(--space-sm));
-}
-
 .variant-modern .archive-start-actions button {
   min-height: calc(var(--control-height) + var(--space-sm));
   height: auto;
   padding: var(--space-sm) var(--space-lg);
 }
 
-.archive-start-recent {
-  display: grid;
-  grid-template-columns: auto auto minmax(0, 1fr);
-  align-items: baseline;
-  gap: var(--space-sm);
-  margin-top: var(--space-lg);
-  padding: var(--space-sm) 0;
-  max-width: 100%;
-  text-align: start;
-  background: transparent;
-  border: 0;
-  color: var(--color-text-secondary);
-  font-size: var(--type-control);
-  cursor: pointer;
-}
-
-.archive-start-recent svg { align-self: start; }
-.archive-start-recent strong { color: var(--color-accent-fg); overflow-wrap: anywhere; }
-.archive-start-recent:not(:disabled):hover strong { text-decoration: underline; }
 
 .archive-start-mark {
   width: var(--archive-start-icon-size);
@@ -4764,9 +4709,17 @@ select option {
   margin-inline: auto;
   padding-block: var(--space-lg);
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: calc(var(--space-lg) + var(--space-sm));
 }
 
+.recent-workspace.recent-compact {
+  width: 100%;
+  padding-block: 0;
+  gap: var(--space-sm);
+}
+
+.recent-footer,
 .recent-heading {
   display: flex;
   align-items: center;
@@ -4774,6 +4727,17 @@ select option {
   gap: var(--space-lg);
   flex-wrap: wrap;
 }
+
+.recent-heading h2 {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  margin: 0;
+  font-size: var(--type-metric);
+  color: var(--color-text-strong);
+}
+
+.recent-heading h2 svg { color: var(--color-accent-fg); }
 
 .recent-heading h1 {
   margin: 0;
@@ -4798,7 +4762,7 @@ select option {
 }
 
 .recent-files,
-.recent-file.current-file,
+.recent-current,
 .recent-empty {
   border: var(--border-width-control) solid var(--color-border-default);
   border-radius: var(--radius-panel);
@@ -4808,6 +4772,40 @@ select option {
 .recent-files {
   list-style: none;
   padding: 0;
+}
+
+.recent-current,
+.recent-files li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  padding-inline-end: var(--space-sm);
+}
+
+.recent-clear,
+.recent-forget {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: var(--control-radius);
+  min-height: var(--control-height);
+  min-width: var(--control-height);
+  padding-inline: var(--space-sm);
+  background: transparent;
+  color: var(--color-text-secondary);
+  font-size: var(--type-control);
+}
+
+.recent-clear:hover:not(:disabled),
+.recent-forget:hover:not(:disabled) {
+  background: var(--button-secondary-bg-hover);
+  color: var(--color-text-strong);
+}
+
+.recent-clear:active:not(:disabled),
+.recent-forget:active:not(:disabled) {
+  background: var(--color-control-bg-active);
 }
 
 .recent-files li + li {
@@ -4830,13 +4828,20 @@ select option {
   cursor: pointer;
 }
 
+.recent-compact .recent-file {
+  padding: var(--space-sm) var(--space-md);
+}
+
+.recent-compact .recent-file-mark { width: var(--control-height); }
+.recent-compact .recent-file-copy { gap: 0; }
+
 .recent-files li:first-child { border-radius: var(--radius-panel) var(--radius-panel) 0 0; }
 .recent-files li:last-child { border-radius: 0 0 var(--radius-panel) var(--radius-panel); }
 .recent-files li:only-child { border-radius: inherit; }
-.recent-file.current-file { border-color: var(--color-accent-border); }
+.recent-current { border-color: var(--color-accent-border); }
 .recent-file:not(:disabled):hover { background: var(--table-row-hover-bg); }
 .recent-file:not(:disabled):active { background: var(--table-row-active-bg); }
-.recent-file:focus-visible { outline: var(--border-width-focus) solid var(--color-accent); outline-offset: calc(0px - var(--border-width-focus)); }
+.recent-workspace button:focus-visible { outline: var(--border-width-focus) solid var(--color-accent); outline-offset: calc(0px - var(--border-width-focus)); }
 
 .recent-file-mark,
 .recent-empty-mark {
@@ -4854,6 +4859,8 @@ select option {
   display: grid;
   gap: var(--space-xs);
   overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  line-height: var(--type-body-line);
 }
 
 .recent-file-copy strong { font-size: var(--type-body); }
@@ -12247,6 +12254,8 @@ dd {
   --classic-commandbar-label-row-height: 17px;
   --classic-commandbar-icon-width: 32px;
   --classic-commandbar-icon-height: 30px;
+  --classic-command-min-width: 60px;
+  --classic-command-max-width: 84px;
   --classic-pathrow-height: 42px;
   --classic-statusbar-height: 27px;
   border-radius: 10px;
@@ -12322,8 +12331,9 @@ dd {
 }
 
 .classic-commandbar button {
-  width: clamp(72px, 7vw, 84px);
-  flex: 0 0 clamp(72px, 7vw, 84px);
+  min-width: var(--classic-command-min-width);
+  max-width: var(--classic-command-max-width);
+  flex: 1 1 auto;
   display: grid;
   grid-template-rows: var(--classic-commandbar-icon-row-height) var(--classic-commandbar-label-row-height);
   align-items: center;
@@ -12383,6 +12393,15 @@ dd {
   padding: 0 10px;
   border-bottom: 1px solid var(--color-border-default);
   background: var(--color-surface);
+}
+
+.classic-pathrow.empty-address {
+  grid-template-columns: minmax(0, 1fr) auto var(--control-height-compact);
+}
+
+.classic-pathrow.empty-address .classic-path-tools {
+  grid-column: -2;
+  grid-template-columns: var(--control-height-compact);
 }
 
 .classic-path-navigation {
@@ -12454,10 +12473,6 @@ dd {
 .address button:hover:not(:disabled),
 .address button:focus-visible {
   color: var(--color-accent-fg);
-}
-
-.address button:disabled {
-  color: var(--color-text-secondary);
 }
 
 .encoding-chip {
@@ -12540,7 +12555,8 @@ dd {
   height: calc(100% - var(--classic-titlebar-height) - var(--classic-commandbar-height) - var(--classic-statusbar-height));
   min-height: 0;
   display: grid;
-  place-items: center;
+  grid-template-columns: minmax(0, 1fr);
+  place-items: safe center;
   padding: var(--archive-start-host-padding);
   overflow: auto;
   background: var(--color-bg-sidebar);
@@ -13248,6 +13264,8 @@ select.classic-input:focus {
   white-space: nowrap;
 }
 
+.classic-statusbar .classic-status-message { grid-column: 1 / -2; }
+
 .classic-statusbar strong {
   justify-self: end;
   color: var(--color-accent-fg);
@@ -13266,8 +13284,7 @@ select.classic-input:focus {
     min-height: 0;
   }
 
-  .modern-shell,
-  .modern-shell.browse-shell {
+  .modern-shell:not(.settings-shell) {
     grid-template-columns: var(--modern-sidebar-width-compact) minmax(0, 1fr);
   }
 
@@ -13612,10 +13629,6 @@ select.classic-input:focus {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .classic-commandbar button {
-    width: 78px;
-  }
-
   .classic-workbench-strip {
     grid-template-columns: minmax(130px, 1fr) minmax(130px, 1fr);
   }
@@ -13774,11 +13787,14 @@ select.classic-input:focus {
     grid-column: 2;
   }
 
-  .classic-pathrow.empty-address .address {
-    display: none;
+  .classic-pathrow.empty-address .classic-path-tools {
+    grid-row: 1;
   }
 
   .classic-pathrow.empty-address .encoding-chip {
+    grid-column: 1 / -1;
+    justify-self: start;
+    max-width: 100%;
     min-width: 0;
     gap: var(--space-xs);
     padding-inline: var(--space-xs);
@@ -13788,7 +13804,7 @@ select.classic-input:focus {
   }
 
   .classic-pathrow.empty-address {
-    grid-template-columns: minmax(0, 1fr) var(--classic-path-tools-width);
+    grid-template-columns: minmax(0, 1fr) var(--control-height-compact);
   }
 
   .classic-statusbar {
@@ -13965,13 +13981,11 @@ select.classic-input:focus {
     height: var(--archive-start-classic-icon-size);
   }
 
-  .archive-start-actions {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
   .archive-start-actions button {
+    flex: 1 1 var(--archive-start-action-min-width);
     min-width: 0;
+    height: auto;
+    min-height: var(--control-height);
   }
 
   .task-center-layout {
@@ -14511,7 +14525,6 @@ select.classic-input:focus {
 .design-root :is(
   .archive-hero,
   .classic-workbench-strip,
-  .recent-card,
   .create-main-panel,
   .create-side-panel section,
   .batch-summary-strip,
@@ -14996,8 +15009,7 @@ select.classic-input:focus {
   box-shadow: var(--control-active-shadow);
 }
 
-.design-root .address button,
-.design-root .address button:disabled {
+.design-root .address button {
   border: 0;
   background: transparent;
   box-shadow: none;

@@ -116,6 +116,8 @@
     refreshArchivePasswordBookStatus,
     recentFiles,
     rememberRecent,
+    forgetRecent,
+    clearRecent,
     PAGE_SIZE as ARCHIVE_PAGE_SIZE,
     prefetchAround,
     rowAt,
@@ -1076,7 +1078,7 @@
       return await dispatchAppAction(action, previewTarget ? contextualAppActions(previewTarget) : availableAppActions, {
         open_archive: openArchiveFromDialog,
         create_archive: () => setScreen("create"),
-        extract_all: () => openExtractWorkspace("all"),
+        extract_all: () => currentArchive ? openExtractWorkspace("all") : openArchiveFromDialog("extract"),
         extract_selection: () => openExtractWorkspace("selection"),
         add_files: submitAddToArchiveJob,
         new_folder: () => openArchiveEditor("new-folder"),
@@ -1087,7 +1089,7 @@
         copy_entries: () => extraction.copyOut(),
         test_archive: submitTestJob,
         convert_archive: () => setScreen("convert"),
-        archive_info: () => setScreen("archiveInfo"),
+        archive_info: () => currentArchive ? setScreen("archiveInfo") : openArchiveFromDialog("archiveInfo"),
         search_archive: () => {
           closeQuickActions(false);
           archiveSearchInput?.focus();
@@ -1712,14 +1714,14 @@
     syncUrl(next);
   }
 
-  async function startFirstRun(action: "create" | "open"): Promise<void> {
+  async function startFirstRun(action: "create" | "open" | "extract"): Promise<void> {
     setMode("modern");
     await tick();
     if (action === "create") {
       setScreen("create");
       return;
     }
-    await openArchiveFromDialog();
+    await openArchiveFromDialog(action);
   }
 
   function reviewFirstRunSettings(): void {
@@ -1937,6 +1939,7 @@
 
   function navigationAction(next: Screen): AppAction | undefined {
     if (next === "extract") return currentExtractAction();
+    if (next === "convert") return "convert_archive";
     if (next === "create") return "create_archive";
     if (next === "settingsGeneral") return "settings";
     return undefined;
@@ -1948,6 +1951,9 @@
   }
 
   function navigationDisabledReason(next: Screen): string {
+    if (archiveOpenStatus === "opening" && (next === "extract" || next === "convert")) {
+      return toolbarLabel("Opening");
+    }
     if (next === "extract" && navigationDisabled(next)) {
       return archiveSelectionBusyReason() || archiveActionTitle(hasArchiveOpen());
     }
@@ -2977,14 +2983,27 @@
     archivePickerRequest = null;
   }
 
-  async function openArchiveFromDialog() {
+  async function confirmClearRecent() {
+    try {
+      const { confirm } = await getDialogModule();
+      const confirmed = await confirm(tr("gui.recent.clear_detail"), {
+        title: tr("gui.recent.clear_title"),
+        okLabel: tr("gui.recent.clear"),
+        cancelLabel: tr("common.cancel"),
+      });
+      if (confirmed) clearRecent();
+    } catch {
+      pushToast({ key: "recent-save", kind: "warning", title: tr("gui.recent.update_failed") });
+    }
+  }
+
+  async function openArchiveFromDialog(intent: "open" | "extract" | "archiveInfo" = "open") {
     if (archiveOpenStatus === "opening") return;
     if (preventCreateSubmissionNavigation("browse")) return;
-    const returnToConvert = screen === "convert";
+    const destination = intent !== "open" ? intent : screen === "convert" ? "convert" : "browse";
     dismissArchiveAddPreparation();
     recoverySession.leave();
-    dismissArchivePasswordRequest();
-    clearEntryPreviewState();
+    // Keep a pending password or preview until openArchivePath accepts a replacement.
     const requestGeneration = ++archiveOpenGeneration;
     archivePickerRequest = requestGeneration;
     const isCurrent = () => archivePickerRequest === requestGeneration && archiveOpenGeneration === requestGeneration;
@@ -3014,7 +3033,8 @@
             { name: tr("gui.recovery.par2_files"), extensions: ["par2"] },
           ];
       selected = await openNativeDialog("archive.open", open, {
-        title: tr("gui.archive.open_dialog_title"),
+        title: tr(intent === "extract" ? "gui.archive.extract_dialog_title"
+          : intent === "archiveInfo" ? "gui.archive.info_dialog_title" : "gui.archive.open_dialog_title"),
         multiple: false,
         directory: false,
         filters,
@@ -3031,12 +3051,18 @@
     }
     const path = Array.isArray(selected) ? selected[0] : selected;
     if (typeof path === "string") {
-      await openArchivePath(path, "dialog", returnToConvert ? {
+      await openArchivePath(path, "dialog", destination !== "browse" ? {
         path,
         encoding: null,
         restore: () => {
-          setScreen("convert");
-          focusConvertReview();
+          if (destination === "extract") {
+            openExtractWorkspace("all");
+            if (screen !== "extract") return false;
+            focusExtractReview();
+          } else {
+            setScreen(destination);
+            if (destination === "convert") focusConvertReview();
+          }
           showNotice(tr("gui.archive.opened_operation"));
           return true;
         },
@@ -6647,12 +6673,12 @@
     }
   }
 
-  function currentNavigationScreen(): Screen {
+  const navigationScreen = $derived.by((): Screen => {
     if (isSettingsScreen()) return "settingsGeneral";
     if (["batch", "nestedExtract", "password"].includes(screen)) return "extract";
     if (["updateReview", "archiveInfo"].includes(screen)) return "browse";
     return screen;
-  }
+  });
 
   function showArchiveInspector(): boolean {
     return currentArchive !== null && (screen === "browse" || screen === "archiveInfo");
@@ -6716,6 +6742,9 @@
 
   function classicCommandDisabledTitle(label: string): string {
     if (!classicCommandDisabled(label)) return "";
+    if ((label === "Extract To" || label === "Convert" || label === "Info") && archiveOpenStatus === "opening") {
+      return toolbarLabel("Opening");
+    }
     if (label === "View") return previewSelectedDisabledReason();
     const refreshStatus = archiveRefreshStatusLabel();
     if (refreshStatus) return refreshStatus;
@@ -6732,11 +6761,6 @@
       if (label === "Rename") return tr("gui.precondition.open_before_rename");
       if (label === "Move") return tr("gui.precondition.open_before_move");
       if (label === "New Folder") return tr("gui.precondition.open_before_new_folder");
-      if (label === "Convert") {
-        return currentArchive
-          ? ""
-          : tr("gui.precondition.open_before_convert");
-      }
       return openArchiveFirstLabel();
     }
     if (label === "Protect") return archiveSourceMutationDisabledReason();
@@ -6751,7 +6775,7 @@
     const disabledTitle = classicCommandDisabledTitle(label);
     if (disabledTitle) return disabledTitle;
     if (label === "Extract To") return extractView.extractDestinationHint();
-    if (label === "Info") return tr("gui.archive.info_title");
+    if (label === "Info") return tr(currentArchive ? "gui.archive.info_title" : "gui.archive.info_dialog_title");
     return "";
   }
 
@@ -6812,6 +6836,44 @@
     return archiveTitle();
   }
 </script>
+
+{#snippet recentArchives(compact: boolean)}
+  <RecentWorkspace
+    {compact}
+    paths={recentFiles(activePlatform)}
+    current={currentArchive}
+    platform={activePlatform}
+    canOpen={appActionEnabled("open_archive")}
+    opening={archiveOpenStatus === "opening"}
+    onOpen={() => void runAppAction("open_archive")}
+    onReopen={(path) => void openArchivePath(path, "dialog")}
+    onReturn={returnToCurrentArchive}
+    onForget={(path) => forgetRecent(path, activePlatform)}
+    onClear={confirmClearRecent}
+  />
+{/snippet}
+
+{#snippet archiveHome(variant: "modern" | "classic")}
+  <div class="archive-home" class:classic-home={variant === "classic"}>
+    <ArchiveStartState
+      {variant}
+      eyebrow={variant === "classic" ? tr("gui.archive.secure_archive") : undefined}
+      title={tr("gui.archive.workspace_title")}
+      body={tr("gui.archive.workspace_drop")}
+      openLabel={archiveOpenStatus === "opening" ? toolbarLabel("Opening") : tr("gui.archive.open_dialog_title")}
+      extractLabel={tr("gui.nav.extract")}
+      createLabel={tr("gui.screen.create")}
+      openBusy={archiveOpenStatus === "opening"}
+      canOpen={appActionEnabled("open_archive")}
+      canExtract={appActionEnabled("extract_all")}
+      canCreate={appActionEnabled("create_archive")}
+      onOpen={() => void runAppAction("open_archive")}
+      onExtract={() => void runAppAction("extract_all")}
+      onCreate={() => void runAppAction("create_archive")}
+    />
+    {@render recentArchives(true)}
+  </div>
+{/snippet}
 
 {#snippet operationWorkspace(variant: "modern" | "classic")}
   {#if screen === "convert"}
@@ -7043,11 +7105,14 @@
             <span><Icon name="check-circle" size={14} />{tr("gui.first_run.modern_guided")}</span>
           </span>
           <div class="first-run-primary-actions">
-            <button bind:this={firstRunRecommendedButton} class="primary" onclick={() => void startFirstRun("create")}>
-              <Icon name="sparkles" size={16} />{tr("gui.classic.create_archive")}
-            </button>
-            <button aria-busy={archiveOpenStatus === "opening"} onclick={() => void startFirstRun("open")}>
+            <button bind:this={firstRunRecommendedButton} class="primary" aria-busy={archiveOpenStatus === "opening"} onclick={() => void startFirstRun("open")}>
               <Icon name="folder-open" size={16} />{archiveOpenStatus === "opening" ? toolbarLabel("Opening") : toolbarLabel("Open")}
+            </button>
+            <button onclick={() => void startFirstRun("extract")}>
+              <Icon name="archive" size={16} />{tr("gui.nav.extract")}
+            </button>
+            <button onclick={() => void startFirstRun("create")}>
+              <Icon name="file-plus" size={16} />{tr("gui.nav.create")}
             </button>
           </div>
         </section>
@@ -7119,7 +7184,7 @@
             <span>{titleForScreen()}</span>
           </div>
           {#if !isSettingsScreen()}
-            <WorkspaceNavigation compact current={currentNavigationScreen()} {tr} disabled={navigationDisabled}
+            <WorkspaceNavigation compact current={navigationScreen} {tr} disabled={navigationDisabled}
               disabledReason={navigationDisabledReason} onChoose={navigateToScreen} />
           {/if}
         </div>
@@ -7180,20 +7245,20 @@
         class:no-archive-shell={screen === "browse" && !currentArchive}
         class:no-inspector-shell={!isSettingsScreen() && !showArchiveInspector()}
       >
-        <WorkspaceNavigation current={currentNavigationScreen()} {tr} disabled={navigationDisabled}
+        <WorkspaceNavigation current={navigationScreen} {tr} disabled={navigationDisabled}
           disabledReason={navigationDisabledReason} onChoose={navigateToScreen}>
           {#if !hideOperationHistory && jobRows.length > 0}
             <button
-              class="recent-card history-card"
+              class="sidebar-route sidebar-tasks"
               type="button"
               aria-expanded={taskCenterOpen}
               aria-controls="squallz-task-center"
               aria-label={taskCenterTriggerLabel()}
+              title={historyLastLabel()}
               onclick={(event) => openTaskCenter(event.currentTarget)}
             >
-              <span>{tr("gui.task_center.title")}</span>
-              <strong>{taskCenterSummaryLabel()}</strong>
-              <small>{historyLastLabel()}</small>
+              <Icon name="list" size={18} />
+              <span>{taskCenterSummaryLabel()}</span>
             </button>
           {/if}
         </WorkspaceNavigation>
@@ -7220,16 +7285,7 @@
             />
           {/if}
           {#if screen === "recent"}
-            <RecentWorkspace
-              paths={recentFiles()}
-              current={currentArchive}
-              platform={activePlatform}
-              canOpen={appActionEnabled("open_archive")}
-              opening={archiveOpenStatus === "opening"}
-              onOpen={() => void runAppAction("open_archive")}
-              onReopen={(path) => void openArchivePath(path, "dialog")}
-              onReturn={returnToCurrentArchive}
-            />
+            {@render recentArchives(false)}
           {:else if isOperationWorkspaceScreen(screen)}
             {@render operationWorkspace("modern")}
           {:else if screen === "archiveInfo"}
@@ -7268,7 +7324,7 @@
                     <span>{extraction.displayDestination}</span>
                   </div>
                   <div class="settings-route-list">
-                    <button class="settings-route-card" onclick={() => openExtractWorkspace("all")}>
+                    <button class="settings-route-card" disabled={!appActionEnabled("extract_all")} onclick={() => void runAppAction("extract_all")}>
                       <Icon name="archive" size={16} />
                       <span><strong>{tr("gui.screen.extract")}</strong><small>{extractView.extractDestinationHint()}</small></span>
                     </button>
@@ -7301,24 +7357,7 @@
 	                  retryLabel={tr("gui.archive.browser_retry")}
 	                />
 		            {:else}
-	              <ArchiveStartState
-	                variant="modern"
-	                title={tr("gui.archive.workspace_title")}
-	                body={tr("gui.archive.workspace_drop")}
-	                openLabel={archiveOpenStatus === "opening" ? toolbarLabel("Opening") : tr("gui.archive.open_dialog_title")}
-	                createLabel={tr("gui.classic.create_archive")}
-	                openBusy={archiveOpenStatus === "opening"}
-	                onOpen={() => void runAppAction("open_archive")}
-	                onCreate={() => void runAppAction("create_archive")}
-	              >
-	                {@const latest = recentFiles()[0]}
-	                {#if latest}
-	                  <button type="button" class="archive-start-recent" title={latest}
-	                    disabled={!appActionEnabled("open_archive")} onclick={() => void openArchivePath(latest, "dialog")}>
-	                    <Icon name="history" size={15} /><span>{tr("gui.recent.latest")}</span><strong>{latest}</strong>
-	                  </button>
-	                {/if}
-	              </ArchiveStartState>
+	              {@render archiveHome("modern")}
 		            {/if}
 	            </div>
 	          {/if}
@@ -7414,28 +7453,36 @@
             class="classic-pathrow"
             class:empty-address={!currentArchive}
           >
-          <div class="classic-path-navigation" aria-label={tr("gui.nav.archive_navigation")}>
-            <button
-              class="path-button"
-              disabled={!appActionEnabled("go_up")}
-              aria-label={tr("gui.nav.up")}
-              title={tr("gui.nav.up")}
-              onclick={() => void runAppAction("go_up")}
-            ><Icon name="chevron-up" size={14} /><span>{tr("gui.nav.up_short")}</span></button>
-            <button
-              class="path-button"
-              disabled={!canGoUpArchive()}
-              aria-label={tr("gui.nav.root")}
-              title={tr("gui.nav.root")}
-              onclick={() => void openArchiveBreadcrumb(-1)}
-            ><Icon name="archive" size={14} /><span>{tr("gui.nav.root_short")}</span></button>
-          </div>
-          <div class="address" bind:this={classicArchiveAddress}>
-            <button type="button" disabled={!currentArchive} title={archiveTitle()} onclick={() => void openArchiveBreadcrumb(-1)}>{archiveTitle()}</button>
-            {#each archiveDirs as dir, index}
-              <i>/</i><button type="button" title={dir} onclick={() => void openArchiveBreadcrumb(index)}>{dir}</button>
-            {/each}
-          </div>
+          {#if currentArchive}
+            <div class="classic-path-navigation" aria-label={tr("gui.nav.archive_navigation")}>
+              <button
+                class="path-button"
+                disabled={!appActionEnabled("go_up")}
+                aria-label={tr("gui.nav.up")}
+                title={tr("gui.nav.up")}
+                onclick={() => void runAppAction("go_up")}
+              ><Icon name="chevron-up" size={14} /><span>{tr("gui.nav.up_short")}</span></button>
+              <button
+                class="path-button"
+                disabled={!canGoUpArchive()}
+                aria-label={tr("gui.nav.root")}
+                title={tr("gui.nav.root")}
+                onclick={() => void openArchiveBreadcrumb(-1)}
+              ><Icon name="archive" size={14} /><span>{tr("gui.nav.root_short")}</span></button>
+            </div>
+            <div class="address" bind:this={classicArchiveAddress}>
+              <button type="button" title={archiveTitle()} onclick={() => void openArchiveBreadcrumb(-1)}>{archiveTitle()}</button>
+              {#each archiveDirs as dir, index}
+                <i>/</i><button type="button" title={dir} onclick={() => void openArchiveBreadcrumb(index)}>{dir}</button>
+              {/each}
+            </div>
+          {:else}
+            <div class="classic-path-navigation">
+              <button type="button" class="path-button" onclick={() => screen === "password" ? void cancelPasswordRequest() : setScreen("browse")}>
+                <Icon name="archive" size={14} /><span>{tr("gui.nav.home")}</span>
+              </button>
+            </div>
+          {/if}
           {#if screen === "extract" || screen === "batch" || screen === "nestedExtract"}
             <div class="encoding-chip accent"><Icon name="archive" size={14} />{screen === "nestedExtract" ? tr("gui.nested_extract.title") : screen === "batch" ? tr("gui.batch.title") : extractView.extractDestinationTitle(extraction.state.destinationMode)}</div>
           {:else if screen === "password"}
@@ -7456,28 +7503,28 @@
               aria-label={tr("gui.archive.open")}
               title={tr("gui.archive.open")}
             ><Icon name="archive" size={14} /><span>{tr("gui.archive.open")}</span></div>
-          {:else}
-            <div class="encoding-chip accent"><Icon name="folder-open" size={14} />{openArchiveFirstLabel()}</div>
           {/if}
           <div class="classic-path-tools">
-            <div class="classic-search" class:searching={Boolean(filterText().trim())} role="search" title={archiveFilterStatus()}>
-              <Icon name="search" size={14} />
-              <input
-                bind:this={archiveSearchInput}
-                value={filterText()}
-                disabled={!currentArchive || screen !== "browse"}
-                aria-label={tr("gui.list.search_aria")}
-                aria-busy={filterPending()}
-                aria-keyshortcuts="ArrowDown Escape"
-                title={tr("gui.list.search_shortcut")}
-                placeholder={tr("gui.list.search_placeholder")}
-                oninput={(event) => updateArchiveFilter(event.currentTarget.value)}
-                onkeydown={onArchiveFilterKeydown}
-              />
-              {#if filterText()}
-                <button type="button" aria-label={tr("gui.list.search_clear")} title={tr("gui.list.search_clear")} onclick={clearArchiveFilter}><Icon name="x-circle" size={13} /></button>
-              {/if}
-            </div>
+            {#if currentArchive}
+              <div class="classic-search" class:searching={Boolean(filterText().trim())} role="search" title={archiveFilterStatus()}>
+                <Icon name="search" size={14} />
+                <input
+                  bind:this={archiveSearchInput}
+                  value={filterText()}
+                  disabled={screen !== "browse"}
+                  aria-label={tr("gui.list.search_aria")}
+                  aria-busy={filterPending()}
+                  aria-keyshortcuts="ArrowDown Escape"
+                  title={tr("gui.list.search_shortcut")}
+                  placeholder={tr("gui.list.search_placeholder")}
+                  oninput={(event) => updateArchiveFilter(event.currentTarget.value)}
+                  onkeydown={onArchiveFilterKeydown}
+                />
+                {#if filterText()}
+                  <button type="button" aria-label={tr("gui.list.search_clear")} title={tr("gui.list.search_clear")} onclick={clearArchiveFilter}><Icon name="x-circle" size={13} /></button>
+                {/if}
+              </div>
+            {/if}
             <button
               bind:this={quickActionButton}
               class="classic-quick-trigger"
@@ -7525,10 +7572,9 @@
                 >{tr("gui.action.test_archive")}</button>
                 <button
                   class="classic-primary"
-                  disabled={Boolean(extraction.archiveRequiredReason)}
-                  title={extraction.archiveRequiredReason}
-                  aria-label={labelWithDisabledReason(tr("gui.screen.extract"), extraction.archiveRequiredReason)}
-                  onclick={() => openExtractWorkspace("all")}
+                  disabled={!appActionEnabled("extract_all")}
+                  title={archiveSelectionBusyReason() || extractView.extractDestinationHint()}
+                  onclick={() => void runAppAction("extract_all")}
                 >{tr("gui.screen.extract")}</button>
               </div>
             </header>
@@ -7559,17 +7605,7 @@
       {:else}
         {#if classicArchiveStartVisible()}
           <div class="classic-start-body">
-            <ArchiveStartState
-              variant="classic"
-              eyebrow={tr("gui.archive.secure_archive")}
-              title={noArchiveLabel()}
-              body={tr("gui.empty.no_archive_summary")}
-              openLabel={archiveOpenStatus === "opening" ? toolbarLabel("Opening") : toolbarLabel("Open")}
-              createLabel={tr("gui.classic.create_archive")}
-              openBusy={archiveOpenStatus === "opening"}
-              onOpen={() => void runAppAction("open_archive")}
-              onCreate={() => void runAppAction("create_archive")}
-            />
+            {@render archiveHome("classic")}
           </div>
         {:else}
           <ClassicArchiveBrowserHost
@@ -7589,6 +7625,9 @@
           <span>{create.options.state.sfxEnabled ? create.view.sfxOutputLabel() : create.formatData.label} · {create.view.methodLabel()}</span>
           <span>{create.view.splitCapability()} · {create.view.formatRecovery()}</span>
           <strong>{create.view.diskPreflightStatusbar()}</strong>
+        {:else if screen === "convert" && !currentArchive}
+          <span class="classic-status-message">{tr("gui.convert.open_archive_first_body")}</span>
+          <strong>{currentTaskStatusLabel()}</strong>
         {:else if screen === "convert"}
           <span>{tr("gui.convert.title")}</span>
           <span>{tr("gui.convert.status_source_target")

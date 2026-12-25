@@ -2,6 +2,8 @@
 // cached pagination for the virtual list, selection and archive-wide path search.
 // Shared archive browse state for the desktop UI.
 
+import { createSubscriber } from "svelte/reactivity";
+import { sameDesktopPath, targetDesktopPlatform, type DesktopPathPlatform } from "./desktop-path";
 import {
   ipc,
   isErrorDto,
@@ -1215,26 +1217,85 @@ async function selectRowsInRange(
 /* ---- Recent files (frontend-local, max 5) ---- */
 
 const RECENT_KEY = "squallz.recent";
+const RECENT_LIMIT = 5;
 
-export function recentFiles(): string[] {
+// Storage events reach other windows only. Notify this window after a successful write.
+let notifyRecent: (() => void) | undefined;
+const subscribeRecent = createSubscriber(update => {
+  notifyRecent = update;
+  function onStorage(event: StorageEvent) {
+    if (event.key === RECENT_KEY || event.key === null) update();
+  }
+  window.addEventListener("storage", onStorage);
+  return () => {
+    window.removeEventListener("storage", onStorage);
+    notifyRecent = undefined;
+  };
+});
+
+function readRecent(platform: DesktopPathPlatform): string[] {
+  // Distinguish a failed read from corrupt JSON so a failed read never overwrites history.
+  const raw = localStorage.getItem(RECENT_KEY);
+  if (!raw) return [];
+  let paths: unknown;
   try {
-    const raw = localStorage.getItem(RECENT_KEY);
-    const paths: unknown = raw && JSON.parse(raw);
-    if (!Array.isArray(paths)) return [];
-    return [...new Set(paths.filter((path): path is string => typeof path === "string" && path.length > 0))].slice(0, 5);
+    paths = JSON.parse(raw);
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(paths)) return [];
+  const result: string[] = [];
+  for (const path of paths) {
+    if (typeof path !== "string" || !path || result.some(p => sameDesktopPath(p, path, platform))) continue;
+    result.push(path);
+    if (result.length === RECENT_LIMIT) break;
+  }
+  return result;
+}
+
+export function recentFiles(platform: DesktopPathPlatform = targetDesktopPlatform()): string[] {
+  subscribeRecent();
+  try {
+    return readRecent(platform);
   } catch {
     return [];
   }
 }
 
-export function rememberRecent(path: string): void {
-  const list = recentFiles().filter((p) => p !== path);
-  list.unshift(path);
+function updateRecent(action: "remember" | "forget" | "clear", next: () => string[]): void {
   try {
-    localStorage.setItem(RECENT_KEY, JSON.stringify(list.slice(0, 5)));
+    const paths = next();
+    if (paths.length) localStorage.setItem(RECENT_KEY, JSON.stringify(paths.slice(0, RECENT_LIMIT)));
+    else localStorage.removeItem(RECENT_KEY);
   } catch {
-    pushToast({ key: "recent-save", kind: "warning", title: tFallback("gui.recent.save_failed") });
+    pushToast({
+      key: "recent-save", kind: "warning",
+      title: action === "remember" ? tFallback("gui.recent.save_failed") : tFallback("gui.recent.update_failed"),
+    });
+    return;
   }
+  notifyRecent?.();
+  if (action === "remember") removeToastByKey("recent-save");
+  else pushToast({
+    key: "recent-save", kind: "success",
+    title: action === "forget" ? tFallback("gui.recent.removed") : tFallback("gui.recent.cleared"),
+  });
+}
+
+function withoutRecent(path: string, platform: DesktopPathPlatform): string[] {
+  return readRecent(platform).filter(p => !sameDesktopPath(p, path, platform));
+}
+
+export function rememberRecent(path: string, platform: DesktopPathPlatform = targetDesktopPlatform()): void {
+  updateRecent("remember", () => [path, ...withoutRecent(path, platform)]);
+}
+
+export function forgetRecent(path: string, platform: DesktopPathPlatform): void {
+  updateRecent("forget", () => withoutRecent(path, platform));
+}
+
+export function clearRecent(): void {
+  updateRecent("clear", () => []);
 }
 
 export function installArchivePreview(

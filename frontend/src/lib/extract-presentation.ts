@@ -139,6 +139,7 @@ export class ExtractPresentation {
   }
 
   extractDestinationHint(): string {
+    if (!this.session.archive) return tr("gui.archive.extract_dialog_title");
     return this.session.needsDestination ? tr("gui.extract.choose_before_plan")
       : tr("gui.extract.destination_hint", { destination: this.session.effectiveDestination });
   }

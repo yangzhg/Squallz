@@ -23,7 +23,7 @@
 </script>
 
 {#snippet routeButton(item: ScreenAction)}
-  <button type="button" class="sidebar-route" class:current={item.screen === current}
+  <button type="button" class="sidebar-route"
     aria-current={item.screen === current ? "page" : undefined}
     disabled={disabled(item.screen)} title={disabledReason(item.screen) || undefined}
     onclick={() => onChoose(item.screen)}>

@@ -29,14 +29,15 @@ export interface AppActionContext {
 
 export function appActionAvailability(context: AppActionContext): AppActionAvailability {
   const available = !context.blocked && !context.taskWindow;
-  const archive = available && context.archive && !context.opening;
+  const canOpen = available && !context.opening;
+  const archive = canOpen && context.archive;
   const selection = archive && !context.selectionBusy && context.hasSelection;
   const mutable = archive && context.writable && !context.selectionBusy;
   const browsing = available && context.archive && context.browsing;
   return {
-    open_archive: available && !context.opening,
+    open_archive: canOpen,
     create_archive: available,
-    extract_all: archive && !context.selectionBusy,
+    extract_all: canOpen && !context.selectionBusy,
     extract_selection: selection,
     add_files: mutable && !context.addingFiles,
     new_folder: mutable,
@@ -46,8 +47,8 @@ export function appActionAvailability(context: AppActionContext): AppActionAvail
     preview_entry: archive && !context.selectionBusy && context.canPreview,
     copy_entries: selection,
     test_archive: archive,
-    convert_archive: archive,
-    archive_info: available,
+    convert_archive: canOpen,
+    archive_info: canOpen,
     search_archive: browsing,
     go_up: browsing && context.hasParent,
     task_center: !context.taskWindow && context.taskCenterAvailable,

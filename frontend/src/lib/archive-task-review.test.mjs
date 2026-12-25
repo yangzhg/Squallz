@@ -327,6 +327,61 @@ test("a current archive picker preserves selection, cancellation, and failure fe
   }
 });
 
+test("Extract from an empty workspace opens a review without writing files or reusing a selection", async () => {
+  for (const outcome of ["selected", "cancelled", "locked", "corrupt", "unreadable"]) {
+    const run = harness();
+    const { context, calls } = run;
+    context.currentArchive = null;
+    context.openNativeDialog = async (_kind, _open, options) => {
+      assert.equal(options.title, "Choose an archive to extract");
+      return outcome === "cancelled" ? null : "/chosen.zip";
+    };
+    if (outcome === "locked") {
+      const open = context.openArchiveStore;
+      context.openArchiveStore = async (path, password, encoding) => {
+        if (password) return open(path, password, encoding);
+        context.archivePasswordPrompt = { path, encoding, wrong: false };
+        return false;
+      };
+    } else if (outcome === "corrupt" || outcome === "unreadable") {
+      context.openArchiveStore = async () => false;
+      context.archiveOpenError = () => ({ key: outcome === "corrupt" ? "error.corrupt_archive" : "error.io" });
+    }
+    await run.openArchiveFromDialog("extract");
+    if (outcome === "locked") {
+      assert.equal(context.screen, "password");
+      context.openNativeDialog = async () => null;
+      await run.openArchiveFromDialog("archiveInfo");
+      assert.equal(context.archivePasswordPrompt.path, "/chosen.zip");
+      assert.equal(context.pendingArchiveTaskReview.path, "/chosen.zip");
+      context.workspacePasswordValue = "entered-password";
+      await run.submitPasswordRequest();
+    }
+    const ready = outcome === "selected" || outcome === "locked";
+    assert.equal(context.screen, ready ? "extract" : outcome === "corrupt" ? "recovery" : "browse", outcome);
+    assert.equal(calls.some(([kind]) => kind === "focus"), ready);
+    assert.equal(calls.some(([kind]) => kind === "submit"), false);
+    assert.equal(context.pendingArchiveTaskReview, null);
+    if (ready) {
+      assert.equal(context.currentArchive.path, "/chosen.zip");
+      assert.equal(context.extraction.options.selectionSnapshot(), null);
+    }
+  }
+});
+
+test("archive information opens on the chosen source, and cancellation leaves the original page intact", async () => {
+  const run = harness();
+  run.context.currentArchive = null;
+  run.context.screen = "convert";
+  await run.openArchiveFromDialog("archiveInfo");
+  assert.equal(run.context.screen, "convert");
+  run.context.openNativeDialog = async () => "/details.zip";
+  await run.openArchiveFromDialog("archiveInfo");
+  assert.equal(run.context.currentArchive.path, "/details.zip");
+  assert.equal(run.context.screen, "archiveInfo");
+  assert.equal(run.context.pendingArchiveTaskReview, null);
+});
+
 test("choosing a source from conversion keeps the converter only after a successful open", async () => {
   for (const outcome of ["selected", "cancelled", "failed", "unreadable", "corrupt"]) {
     const run = harness();

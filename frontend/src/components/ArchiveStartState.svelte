@@ -2,7 +2,6 @@
   import AppIcon from "./AppIcon.svelte";
   import Icon from "./Icon.svelte";
   import workspaceArt from "../assets/archive-workspace.webp";
-  import type { Snippet } from "svelte";
 
   let {
     variant,
@@ -11,10 +10,14 @@
     body,
     openLabel,
     createLabel,
+    extractLabel,
     openBusy = false,
+    canOpen,
+    canExtract,
+    canCreate,
     onOpen,
     onCreate,
-    children,
+    onExtract,
   }: {
     variant: "modern" | "classic";
     eyebrow?: string;
@@ -22,10 +25,14 @@
     body: string;
     openLabel: string;
     createLabel: string;
+    extractLabel: string;
     openBusy?: boolean;
+    canOpen: boolean;
+    canExtract: boolean;
+    canCreate: boolean;
     onOpen: () => void;
     onCreate: () => void;
-    children?: Snippet;
+    onExtract: () => void;
   } = $props();
 
   const componentId = $props.id();
@@ -45,13 +52,15 @@
     <h1 id={headingId}>{title}</h1>
     <p>{body}</p>
     <div class="archive-start-actions">
-      <button type="button" class="primary" aria-busy={openBusy} disabled={openBusy} onclick={onOpen}>
+      <button type="button" class="primary" aria-busy={openBusy} disabled={!canOpen} onclick={onOpen}>
         <Icon name="folder-open" />{openLabel}
       </button>
-      <button type="button" onclick={onCreate}>
-        <Icon name="sparkles" />{createLabel}
+      <button type="button" disabled={!canExtract} onclick={onExtract}>
+        <Icon name="archive" />{extractLabel}
+      </button>
+      <button type="button" disabled={!canCreate} onclick={onCreate}>
+        <Icon name="file-plus" />{createLabel}
       </button>
     </div>
-    {@render children?.()}
   </div>
 </section>

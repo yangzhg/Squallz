@@ -144,6 +144,13 @@ test("retry from the keyboard keeps focus inside the plan when the button disapp
   }
 });
 
+test("the Extract hint asks for a source before offering a destination", async () => {
+  const { context } = harness();
+  const { tFallback: tr } = await server.ssrLoadModule("/src/lib/i18n.svelte.ts");
+  context.currentArchive = null;
+  assert.equal(context.extractView.extractDestinationHint(), tr("gui.archive.extract_dialog_title"));
+});
+
 test("an ask-for-folder preset plans and writes only to the folder actually chosen", async () => {
   const { session, context, calls } = harness();
   const { render } = await server.ssrLoadModule("svelte/server");

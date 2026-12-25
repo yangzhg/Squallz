@@ -35,6 +35,35 @@ test("refresh and unfinished selection disable entry actions while navigation st
   assert.equal(available.open_archive, true);
 });
 
+test("Extract can start with a picker but selection and archive-only actions still require a source", () => {
+  const empty = { ...browsing, archive: false, hasSelection: false };
+  const available = actions.appActionAvailability(empty);
+  for (const action of ["extract_all", "archive_info", "convert_archive"]) {
+    assert.equal(available[action], true, action);
+    assert.equal(actions.appActionAvailability({ ...empty, opening: true })[action], false, action);
+  }
+  for (const action of ["extract_selection", "test_archive", "delete_entries", "preview_entry"]) {
+    assert.equal(available[action], false, action);
+  }
+  for (const block of ["blocked", "taskWindow", "opening", "selectionBusy"]) {
+    assert.equal(actions.appActionAvailability({ ...empty, [block]: true }).extract_all, false, block);
+  }
+});
+
+test("the navigation highlight and accessible current page agree for every workspace", async () => {
+  const { render } = await server.ssrLoadModule("svelte/server");
+  const { default: Navigation } = await server.ssrLoadModule("/src/components/WorkspaceNavigation.svelte");
+  const { navigationGroups } = await server.ssrLoadModule("/src/lib/ui-model.ts");
+  for (const item of navigationGroups.flatMap(group => group.items)) {
+    const { body } = render(Navigation, { props: {
+      current: item.screen, tr: key => key, disabled: () => false, disabledReason: () => "", onChoose() {},
+    } });
+    const selected = [...body.matchAll(/<button[^>]*aria-current="page"[^>]*>(.*?)<\/button>/gsu)];
+    assert.equal(selected.length, 1, item.screen);
+    assert.ok(selected[0][1].includes(item.labelKey), item.screen);
+  }
+});
+
 test("read-only archives retain reading actions and task windows cannot act on a main-window archive", () => {
   const available = actions.appActionAvailability({ ...browsing, writable: false });
   for (const action of ["add_files", "new_folder", "rename_entry", "move_entries", "delete_entries"]) assert.equal(available[action], false);
